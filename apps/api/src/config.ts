@@ -15,6 +15,14 @@ const EnvSchema = z.object({
     .string()
     .optional()
     .transform((v) => v !== 'false'),
+  ENABLE_LIVE_UPSTREAM: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined ? undefined : v !== 'false')),
+  IS_SERVERLESS: z
+    .string()
+    .optional()
+    .transform((v) => v === 'true'),
   UPSTREAM_TIMEOUT_MS: z.coerce.number().int().positive().default(8000),
   RATE_LIMIT_MAX_REQUESTS: z.coerce.number().int().positive().default(180),
   RATE_LIMIT_WINDOW_MS: z.coerce.number().int().positive().default(60_000),
@@ -27,8 +35,32 @@ const EnvSchema = z.object({
   JSON_BODY_LIMIT_BYTES: z.coerce.number().int().min(1024).max(1_048_576).default(65_536),
 });
 
-export type AppConfig = z.infer<typeof EnvSchema>;
+export type AppConfig = Omit<z.infer<typeof EnvSchema>, 'ENABLE_LIVE_UPSTREAM'> & {
+  ENABLE_LIVE_UPSTREAM: boolean;
+};
 
 export function loadConfig(env: Record<string, string | undefined> = process.env): AppConfig {
-  return EnvSchema.parse(env);
+  const isVercel = env.VERCEL === '1' || env.VERCEL === 'true';
+  const normalized: Record<string, string | undefined> = isVercel
+    ? {
+        NODE_ENV: 'production',
+        DATABASE_PATH: '/tmp/helios-atlas.db',
+        ENABLE_BACKGROUND_INGESTION: 'false',
+        INGESTION_ON_STARTUP: 'false',
+        TRUST_PROXY: 'true',
+        IS_SERVERLESS: 'true',
+        ENABLE_LIVE_UPSTREAM: 'true',
+        ...env,
+      }
+    : env;
+
+  const parsed = EnvSchema.parse(normalized);
+  const enableLiveUpstream =
+    parsed.ENABLE_LIVE_UPSTREAM ??
+    (parsed.NODE_ENV !== 'test' && (parsed.ENABLE_BACKGROUND_INGESTION || parsed.IS_SERVERLESS));
+
+  return {
+    ...parsed,
+    ENABLE_LIVE_UPSTREAM: enableLiveUpstream,
+  };
 }

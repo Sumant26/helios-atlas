@@ -645,7 +645,7 @@ export function createApp(deps: AppDependencies): Hono {
     const weatherCacheKey = `skyweather:${lat.toFixed(1)}:${lon.toFixed(1)}:b${bortleClass}`;
     const cachedCond = deps.repo.getApiCache<ObservingConditions>(weatherCacheKey, false);
     const allowLiveWeather =
-      c.req.query('liveWeather') === '1' || deps.config.ENABLE_BACKGROUND_INGESTION;
+      c.req.query('liveWeather') === '1' || deps.config.ENABLE_LIVE_UPSTREAM;
     const conditions = cachedCond
       ? cachedCond.data
       : await fetchObservingConditions(
@@ -718,7 +718,7 @@ export function createApp(deps: AppDependencies): Hono {
       c.header('X-Cache', 'HIT');
       return c.json({ items: cached.data, total: cached.data.length, cached: true });
     }
-    const allowUpstream = Boolean(deps.fetchImpl || deps.config.ENABLE_BACKGROUND_INGESTION);
+    const allowUpstream = Boolean(deps.fetchImpl || deps.config.ENABLE_LIVE_UPSTREAM);
     const items = await fetchLiveTelescopePointings(
       Date.now(),
       deps.config.UPSTREAM_TIMEOUT_MS,
@@ -738,7 +738,7 @@ export function createApp(deps: AppDependencies): Hono {
       c.header('X-Cache', 'HIT');
       return c.json({ items: cached.data, total: cached.data.length, cached: true });
     }
-    const allowUpstream = Boolean(deps.fetchImpl || deps.config.ENABLE_BACKGROUND_INGESTION);
+    const allowUpstream = Boolean(deps.fetchImpl || deps.config.ENABLE_LIVE_UPSTREAM);
     const items = await fetchCneosFireballs(
       deps.config.UPSTREAM_TIMEOUT_MS,
       deps.fetchImpl,
@@ -768,7 +768,7 @@ export function createApp(deps: AppDependencies): Hono {
       maxKp,
       deps.config.UPSTREAM_TIMEOUT_MS,
       deps.fetchImpl,
-      deps.config.ENABLE_BACKGROUND_INGESTION,
+      deps.config.ENABLE_LIVE_UPSTREAM,
     );
     deps.repo.setApiCache(cacheKey, data, 5 * 60_000);
     c.header('X-Cache', 'MISS');
@@ -1106,6 +1106,15 @@ export function createApp(deps: AppDependencies): Hono {
         event: 'weather_update',
         data: JSON.stringify(deps.repo.listSpaceWeatherEvents(10)),
       });
+
+      if (deps.config.IS_SERVERLESS) {
+        await stream.writeSSE({
+          event: 'heartbeat',
+          retry: 30_000,
+          data: JSON.stringify({ timestampIso: new Date().toISOString(), mode: 'serverless' }),
+        });
+        return;
+      }
 
       let open = true;
       const unsubscribe = deps.eventBus.subscribe((ev) => {

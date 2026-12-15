@@ -12,6 +12,7 @@ import { createLogger } from '../src/observability/logger.js';
 import { MetricsRegistry } from '../src/observability/metrics.js';
 import { CircuitBreaker, CircuitOpenError, SingleFlight } from '../src/resilience/circuitBreaker.js';
 import { UpstreamQuotaManager } from '../src/resilience/quotaManager.js';
+import { handleVercelRequest, normalizeVercelRequest } from '../src/vercel.js';
 
 function createTestHarness(opts?: {
   rateLimitMax?: number;
@@ -967,5 +968,44 @@ describe('@helios/api resilience & HTTP contracts', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('normalizes Vercel rewrites and handles serverless requests without dangling timers', async () => {
+    const vercelCfg = loadConfig({ VERCEL: '1', LOG_LEVEL: 'silent' });
+    expect(vercelCfg.IS_SERVERLESS).toBe(true);
+    expect(vercelCfg.DATABASE_PATH).toBe('/tmp/helios-atlas.db');
+    expect(vercelCfg.ENABLE_BACKGROUND_INGESTION).toBe(false);
+    expect(vercelCfg.INGESTION_ON_STARTUP).toBe(false);
+    expect(vercelCfg.ENABLE_LIVE_UPSTREAM).toBe(true);
+    expect(vercelCfg.TRUST_PROXY).toBe(true);
+
+    const rewritten = normalizeVercelRequest(
+      new Request('https://helios-atlas.vercel.app/api?__path=/api/v1/objects&limit=5'),
+    );
+    expect(rewritten.url).toBe('https://helios-atlas.vercel.app/api/v1/objects?limit=5');
+
+    const env = {
+      VERCEL: '1',
+      DATABASE_PATH: ':memory:',
+      LOG_LEVEL: 'silent',
+      ENABLE_LIVE_UPSTREAM: 'false',
+    };
+    const objRes = await handleVercelRequest(
+      new Request('https://helios-atlas.vercel.app/api?__path=/api/v1/objects&limit=5'),
+      env,
+    );
+    expect(objRes.status).toBe(200);
+    const objJson = (await objRes.json()) as { items: unknown[]; total: number };
+    expect(objJson.items).toHaveLength(5);
+    expect(objJson.total).toBeGreaterThanOrEqual(200);
+
+    const streamRes = await handleVercelRequest(
+      new Request('https://helios-atlas.vercel.app/api?__path=/api/v1/stream'),
+      env,
+    );
+    expect(streamRes.status).toBe(200);
+    const sseText = await streamRes.text();
+    expect(sseText).toContain('event: dsn_update');
+    expect(sseText).toContain('retry: 30000');
   });
 });

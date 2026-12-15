@@ -136,7 +136,8 @@ test.describe('Helios Atlas Observatory E2E', () => {
     // Test Stargazing Logbook creation and deletion
     const logbook = page.getByTestId('observer-logbook');
     await expect(logbook).toBeVisible();
-    await expect(page.getByTestId('import-logbook-json')).toBeVisible();
+    await expect(logbook.getByText('IMPORT JSON')).toBeVisible();
+    await expect(page.getByTestId('import-logbook-json')).toBeAttached();
     await logbook.getByPlaceholder(/Target/i).fill('M42 Orion Nebula E2E');
     await logbook.getByRole('button', { name: 'ADD SIGHTING' }).click();
     await expect(logbook).toContainText('M42 Orion Nebula E2E');

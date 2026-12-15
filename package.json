@@ -2,6 +2,10 @@
   "name": "helios-atlas",
   "version": "0.1.0",
   "private": true,
+  "type": "module",
+  "engines": {
+    "node": "22.x"
+  },
   "description": "Universal Space Tracker & Cosmic Observatory powered by NASA/JPL data, Deck.gl, and an enterprise-style ingestion backend.",
   "workspaces": [
     "packages/*",
