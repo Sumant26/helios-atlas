@@ -1,0 +1,40 @@
+{
+  "name": "helios-atlas",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Universal Space Tracker & Cosmic Observatory powered by NASA/JPL data, Deck.gl, and an enterprise-style ingestion backend.",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "concurrently -n api,web -c cyan,magenta \"npm run dev --workspace=@helios/api\" \"npm run dev --workspace=@helios/web\"",
+    "dev:api": "npm run dev --workspace=@helios/api",
+    "dev:web": "npm run dev --workspace=@helios/web",
+    "build": "npm run build --workspace=@helios/astro-core && npm run build --workspace=@helios/api && npm run build --workspace=@helios/web",
+    "typecheck": "npm run typecheck --workspace=@helios/astro-core && npm run typecheck --workspace=@helios/api && npm run typecheck --workspace=@helios/web",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "validate:catalogs": "tsx scripts/validate-catalogs.ts",
+    "test:e2e": "playwright test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.20.0",
+    "@playwright/test": "^1.50.1",
+    "@testing-library/jest-dom": "^6.6.3",
+    "@testing-library/react": "^16.2.0",
+    "@vitest/coverage-v8": "^3.0.7",
+    "concurrently": "^9.1.2",
+    "eslint": "^9.20.0",
+    "jsdom": "^26.0.0",
+    "prettier": "^3.5.2",
+    "tsx": "^4.19.3",
+    "typescript": "^5.7.3",
+    "typescript-eslint": "^8.25.0",
+    "vitest": "^3.0.7"
+  }
+}

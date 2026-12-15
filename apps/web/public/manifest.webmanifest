@@ -1,0 +1,9 @@
+{
+  "name": "Helios Atlas — Aerospace Observatory",
+  "short_name": "Helios Atlas",
+  "description": "Offline-capable 3D space tracker, city sky pass predictor, constellation star charts, and telemetry console.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#000000",
+  "theme_color": "#000000"
+}
