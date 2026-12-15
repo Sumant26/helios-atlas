@@ -36,7 +36,11 @@ export async function fetchNasaApod(
   apiKey: string,
   timeoutMs: number,
   fetchImpl?: typeof fetch,
+  allowUpstream = true,
 ): Promise<ApodItem> {
+  if (!allowUpstream && !fetchImpl) {
+    return BASELINE_APOD_FALLBACK;
+  }
   const url = `https://api.nasa.gov/planetary/apod?api_key=${encodeURIComponent(apiKey)}&thumbs=true`;
   try {
     const res = await fetchWithTimeoutAndRetry(url, { timeoutMs, maxRetries: 0, fetchImpl });

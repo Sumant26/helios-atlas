@@ -915,10 +915,12 @@ export function createApp(deps: AppDependencies): Hono {
       c.header('X-Cache', 'HIT');
       return c.json({ ...cached.data, cached: true });
     }
+    const allowUpstream = Boolean(deps.fetchImpl || deps.config.ENABLE_LIVE_UPSTREAM);
     const item = await fetchNasaApod(
       deps.config.NASA_API_KEY,
       deps.config.UPSTREAM_TIMEOUT_MS,
       deps.fetchImpl,
+      allowUpstream,
     );
     deps.repo.setApiCache(cacheKey, item, 6 * 60 * 60_000);
     c.header('X-Cache', 'MISS');
