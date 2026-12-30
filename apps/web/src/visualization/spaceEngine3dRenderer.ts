@@ -1,4 +1,5 @@
 import {
+  buildPlanetaryTextureAtlasCanvas,
   buildRingMesh,
   buildSphereMesh,
   invertMat4,
@@ -18,11 +19,22 @@ export interface SceneSphere3d {
   kind: 0 | 1 | 2 | 3 | 4 | 5;
   /** Physical body shader style: 0=mercury, 1=moon, 2=venus, 3=mars, 4=jupiter, 5=saturn, 6=uranus, 7=icymoon, 8=volcanic, 9=titan, 10=terrestrial, 11=neptune */
   bodyStyle?: number;
+  /** Optional planetary albedo key (e.g. 'planet-mars', 'moon-luna') for equirectangular surface maps */
+  albedoId?: string;
+  /** Axial obliquity tilt around orbital plane in radians */
+  axialTiltRad?: number;
   isGasGiant: boolean;
   hasAtmosphere: boolean;
   atmosphereColor: [number, number, number];
   seed: number;
   spinSpeed: number;
+  /** Optional 3D cross-section interior cutaway wedge (up to 4 concentric core->crust layers) */
+  cutaway?: {
+    layers: Array<{
+      outerRadiusFrac: number;
+      color: [number, number, number];
+    }>;
+  };
   /** Tilt of rings/disk in radians [tiltX, tiltY] */
   ring?: {
     innerRadius: number;
@@ -34,13 +46,14 @@ export interface SceneSphere3d {
     isGalaxyDisk?: boolean;
     isEllipticalGalaxy?: boolean;
   };
-  /** Additive glow halo or gravitational lens around body */
+  /** Additive glow halo, lens flare, or gravitational lens around body */
   halo?: {
     radius: number;
     color: [number, number, number];
     alpha: number;
     spikes: boolean;
     isGravitationalLens?: boolean;
+    lensFlare?: boolean;
   };
 }
 
@@ -67,6 +80,17 @@ export interface SceneRenderData3d {
   lightOrigin: Vec3;
   lightIsDirectional: boolean;
   sunDirection?: Vec3;
+  eclipseCasters?: Array<{ position: Vec3; radius: number }>;
+  skyExposure?: number;
+  skyRotationZRad?: number;
+  horizon?: {
+    active: boolean;
+    zenith: Vec3;
+    solarAltitudeDeg: number;
+    solarDir: Vec3;
+  };
+  nearPlane?: number;
+  worldUp?: Vec3;
   cinematic: boolean;
 }
 
@@ -120,13 +144,53 @@ out vec4 fragColor;
 uniform mat4 uInvViewProj;
 uniform vec3 uCameraPos;
 uniform sampler2D uSkyTex;
+uniform float uSkyExposure;
+uniform float uSkyRotZ;
+uniform float uHorizonActive;
+uniform vec3 uHorizonZenith;
+uniform float uSolarAltDeg;
+uniform vec3 uHorizonSunDir;
 
 void main() {
   vec4 farWorld = uInvViewProj * vec4(vNdc, 1.0, 1.0);
   vec3 dir = normalize(farWorld.xyz / max(0.0001, farWorld.w) - uCameraPos);
-  float u = atan(dir.y, dir.x) * 0.15915494 + 0.5;
-  float v = 0.5 - asin(clamp(dir.z, -1.0, 1.0)) * 0.31830988;
-  fragColor = texture(uSkyTex, vec2(u, v));
+
+  float cr = cos(uSkyRotZ);
+  float sr = sin(uSkyRotZ);
+  vec3 skyDir = vec3(dir.x * cr - dir.y * sr, dir.x * sr + dir.y * cr, dir.z);
+
+  float u = atan(skyDir.y, skyDir.x) * 0.15915494 + 0.5;
+  float v = 0.5 - asin(clamp(skyDir.z, -1.0, 1.0)) * 0.31830988;
+  vec3 spaceRgb = texture(uSkyTex, vec2(u, v)).rgb * uSkyExposure;
+
+  if (uHorizonActive > 0.5) {
+    float elev = dot(dir, uHorizonZenith);
+    // Day / twilight / night sky extinction curves from real solar altitude
+    float dayMix = smoothstep(-5.0, 14.0, uSolarAltDeg);
+    float twiMix = exp(-pow((uSolarAltDeg + 3.0) / 8.0, 2.0));
+    float sunGlow = pow(max(0.0, dot(dir, uHorizonSunDir)), 10.0) * smoothstep(-16.0, 22.0, uSolarAltDeg);
+
+    if (elev < 0.0) {
+      // Dark curved Earth terrain silhouette below local tangent horizon
+      float groundFade = smoothstep(-0.08, 0.0, elev);
+      vec3 ground = vec3(0.012, 0.018, 0.028) * (0.45 + 1.25 * dayMix);
+      vec3 horGlow = mix(vec3(0.04, 0.09, 0.16), vec3(0.28, 0.44, 0.72), dayMix)
+        + vec3(0.82, 0.36, 0.12) * twiMix * (0.35 + 0.65 * max(0.0, dot(dir, uHorizonSunDir)));
+      fragColor = vec4(mix(ground, horGlow, groundFade * 0.65), 1.0);
+      return;
+    }
+
+    float horizonBand = exp(-elev * 7.5);
+    float starVis = smoothstep(4.0, -10.0, uSolarAltDeg);
+    vec3 skyDay = mix(vec3(0.06, 0.22, 0.52), vec3(0.28, 0.54, 0.84), horizonBand) * dayMix;
+    vec3 skyTwilight = vec3(0.55, 0.24, 0.12) * twiMix * horizonBand * (0.35 + 0.85 * max(0.0, dot(dir, uHorizonSunDir)));
+    vec3 sunScatter = vec3(1.0, 0.76, 0.48) * sunGlow * 0.55;
+    vec3 nightRim = vec3(0.025, 0.055, 0.11) * horizonBand * (1.0 - dayMix);
+    fragColor = vec4(clamp(spaceRgb * starVis + skyDay + skyTwilight + sunScatter + nightRim, 0.0, 1.0), 1.0);
+    return;
+  }
+
+  fragColor = vec4(spaceRgb, 1.0);
 }
 `;
 
@@ -139,11 +203,16 @@ uniform mat4 uViewProj;
 uniform vec3 uCenter;
 uniform float uRadius;
 uniform float uSpinRad;
+uniform float uAxialTiltRad;
+uniform vec3 uCameraPos;
 
 out vec3 vWorldPos;
 out vec3 vNormal;
 out vec2 vUv;
 out vec3 vLocalDir;
+out vec3 vViewDirLocal;
+out vec3 vCutPos;
+out vec3 vCutRayDir;
 
 void main() {
   float c = cos(uSpinRad);
@@ -151,11 +220,39 @@ void main() {
   vec3 spunPos = vec3(aPos.x * c - aPos.y * s, aPos.x * s + aPos.y * c, aPos.z);
   vec3 spunNrm = vec3(aNormal.x * c - aNormal.y * s, aNormal.x * s + aNormal.y * c, aNormal.z);
 
-  vec3 world = uCenter + spunPos * uRadius;
+  float ct = cos(uAxialTiltRad);
+  float st = sin(uAxialTiltRad);
+  vec3 tiltPos = vec3(spunPos.x, spunPos.y * ct - spunPos.z * st, spunPos.y * st + spunPos.z * ct);
+  vec3 tiltNrm = vec3(spunNrm.x, spunNrm.y * ct - spunNrm.z * st, spunNrm.y * st + spunNrm.z * ct);
+
+  vec3 world = uCenter + tiltPos * uRadius;
   vWorldPos = world;
-  vNormal = normalize(spunNrm);
+  vNormal = normalize(tiltNrm);
   vUv = aUv;
   vLocalDir = normalize(aPos);
+
+  // Transform world camera vector back into un-tilted local body space
+  vec3 camRel = (uCameraPos - world) / max(0.001, uRadius);
+  vec3 unTiltCam = vec3(camRel.x, camRel.y * ct + camRel.z * st, -camRel.y * st + camRel.z * ct);
+  vViewDirLocal = normalize(vec3(
+    unTiltCam.x * c + unTiltCam.y * s,
+    -unTiltCam.x * s + unTiltCam.y * c,
+    unTiltCam.z
+  ));
+
+  // Camera-facing 3D cutaway basis rotated -35 deg in XY so all 3 interior core planes are visible
+  vec3 camToCenter = uCameraPos - uCenter;
+  vec2 uDirXY = length(camToCenter.xy) > 0.001 ? normalize(camToCenter.xy) : vec2(0.0, -1.0);
+  vec2 vDirXY = vec2(-uDirXY.y, uDirXY.x);
+  float cutCos = 0.819152;
+  float cutSin = -0.573576;
+  vec3 cutU = vec3(uDirXY * cutCos + vDirXY * cutSin, 0.0);
+  vec3 cutV = vec3(-uDirXY * cutSin + vDirXY * cutCos, 0.0);
+  vec3 cutW = vec3(0.0, 0.0, camToCenter.z >= -0.05 ? 1.0 : -1.0);
+  vCutPos = vec3(dot(tiltPos, cutU), dot(tiltPos, cutV), dot(tiltPos, cutW));
+  vec3 rayW = world - uCameraPos;
+  vCutRayDir = vec3(dot(rayW, cutU), dot(rayW, cutV), dot(rayW, cutW));
+
   gl_Position = uViewProj * vec4(world, 1.0);
 }
 `;
@@ -166,10 +263,15 @@ in vec3 vWorldPos;
 in vec3 vNormal;
 in vec2 vUv;
 in vec3 vLocalDir;
+in vec3 vViewDirLocal;
+in vec3 vCutPos;
+in vec3 vCutRayDir;
 
 out vec4 fragColor;
 
 uniform sampler2D uEarthTex;
+uniform sampler2D uPlanetTex;
+uniform float uHasPlanetTex;
 uniform vec3 uCameraPos;
 uniform vec3 uLightOrigin;
 uniform vec3 uSunDir;
@@ -188,6 +290,13 @@ uniform float uRingInner;
 uniform float uRingOuter;
 uniform float uRingTiltX;
 uniform float uRingTiltY;
+uniform float uCutaway;
+uniform vec4 uCutRadii;
+uniform vec3 uCutCol0;
+uniform vec3 uCutCol1;
+uniform vec3 uCutCol2;
+uniform vec3 uCutCol3;
+uniform vec4 uEclipseCasters[4];
 
 float hash3(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
@@ -267,6 +376,64 @@ void main() {
   float ndotl = max(0.0, rawNdotL);
   float ndotv = max(0.0, dot(N, V));
   float rim = pow(1.0 - ndotv, 3.2);
+
+  // 3D Interior Cutaway Octant Ray-Plane Intersection (camera-facing core wedge)
+  if (uCutaway > 0.5 && vCutPos.x > 0.0 && vCutPos.y > 0.0 && vCutPos.z > 0.0) {
+    vec3 rayD = normalize(vCutRayDir);
+    float bestT = 1e6;
+    vec3 wallN = vec3(1.0, 0.0, 0.0);
+    if (abs(rayD.x) > 0.0001) {
+      float tx = -vCutPos.x / rayD.x;
+      if (tx > 0.0 && tx < bestT) {
+        vec3 hx = vCutPos + rayD * tx;
+        if (hx.y >= -0.002 && hx.z >= -0.002 && length(hx) <= 1.01) {
+          bestT = tx;
+          wallN = vec3(1.0, 0.0, 0.0);
+        }
+      }
+    }
+    if (abs(rayD.y) > 0.0001) {
+      float ty = -vCutPos.y / rayD.y;
+      if (ty > 0.0 && ty < bestT) {
+        vec3 hy = vCutPos + rayD * ty;
+        if (hy.x >= -0.002 && hy.z >= -0.002 && length(hy) <= 1.01) {
+          bestT = ty;
+          wallN = vec3(0.0, 1.0, 0.0);
+        }
+      }
+    }
+    if (abs(rayD.z) > 0.0001) {
+      float tz = -vCutPos.z / rayD.z;
+      if (tz > 0.0 && tz < bestT) {
+        vec3 hz = vCutPos + rayD * tz;
+        if (hz.x >= -0.002 && hz.y >= -0.002 && length(hz) <= 1.01) {
+          bestT = tz;
+          wallN = vec3(0.0, 0.0, 1.0);
+        }
+      }
+    }
+    if (bestT < 1e5) {
+      vec3 hit = vCutPos + rayD * bestT;
+      float rFrac = clamp(length(hit), 0.0, 1.0);
+      vec3 lCol = rFrac <= uCutRadii.x
+        ? toLinear(uCutCol0)
+        : rFrac <= uCutRadii.y
+          ? toLinear(uCutCol1)
+          : rFrac <= uCutRadii.z
+            ? toLinear(uCutCol2)
+            : toLinear(uCutCol3);
+      // Highlight concentric boundary rings & glow from deep interior core
+      float ringEdge = exp(-min(
+        min(abs(rFrac - uCutRadii.x), abs(rFrac - uCutRadii.y)),
+        abs(rFrac - uCutRadii.z)
+      ) * 85.0);
+      float wallShade = 0.52 + 0.48 * max(0.0, dot(wallN, normalize(vec3(0.6, 0.5, 0.65))));
+      float coreGlow = exp(-rFrac * 3.8) * 0.42;
+      vec3 cutFinal = lCol * (wallShade + coreGlow) + vec3(0.95, 0.98, 1.0) * ringEdge * 0.28;
+      fragColor = vec4(pow(acesFilm(cutFinal), vec3(1.0 / 2.2)), 1.0);
+      return;
+    }
+  }
 
   // Kind 3: Black Hole Event Horizon + Razor Photon Ring
   if (uKind > 2.5 && uKind < 3.5) {
@@ -357,6 +524,7 @@ void main() {
     }
   } else {
     float s = uSeed;
+    vec3 mapSample = uHasPlanetTex > 0.5 ? toLinear(texture(uPlanetTex, vUv).rgb) : vec3(0.0);
     if (uStyle < 1.5) {
       // Style 0 = Mercury / Silicate Asteroids; Style 1 = Moon (Maria + Highlands + Craters)
       float c1 = craterField(vLocalDir * 5.2 + s);
@@ -365,7 +533,9 @@ void main() {
       float maria = smoothstep(0.46, 0.68, fbm3(vLocalDir * 2.5 + s));
       vec3 darkBasalt = uStyle > 0.5 ? vec3(0.11, 0.115, 0.125) : vec3(0.095, 0.09, 0.088);
       vec3 highland = uStyle > 0.5 ? vec3(0.36, 0.37, 0.39) : vec3(0.24, 0.22, 0.205);
-      surfLinear = mix(darkBasalt, highland, mix(h, 1.0 - maria, 0.45));
+      surfLinear = uHasPlanetTex > 0.5
+        ? mapSample * (0.82 + 0.36 * h)
+        : mix(darkBasalt, highland, mix(h, 1.0 - maria, 0.45));
 
       // Tangent relief perturbation for raking crater rims
       float hx = craterField(vLocalDir * 5.2 + vec3(0.04, 0.0, 0.0) + s);
@@ -378,7 +548,9 @@ void main() {
       // Style 2 = Venus (Thick creamy-amber super-rotating sulfuric clouds with Y chevrons)
       float yWave = sin(vLocalDir.z * 7.0 + atan(vLocalDir.y, vLocalDir.x) * 2.0) * 0.25;
       float bands = fbm3(vec3(vLocalDir.x * 2.2, vLocalDir.y * 2.2, vLocalDir.z * 6.5 + yWave) + s);
-      surfLinear = mix(vec3(0.48, 0.36, 0.19), vec3(0.86, 0.75, 0.52), bands);
+      surfLinear = uHasPlanetTex > 0.5
+        ? mix(mapSample, vec3(0.86, 0.75, 0.52), bands * 0.25)
+        : mix(vec3(0.48, 0.36, 0.19), vec3(0.86, 0.75, 0.52), bands);
       terminatorSoft = 0.16;
       specMask = 0.05;
     } else if (uStyle < 3.5) {
@@ -390,9 +562,13 @@ void main() {
       bumpN = normalize(N + vec3(crater - hx, crater - hy, 0.0) * 0.9);
       vec3 rust = mix(vec3(0.38, 0.12, 0.05), vec3(0.66, 0.28, 0.12), crater);
       vec3 basalt = vec3(0.16, 0.075, 0.055);
-      surfLinear = mix(basalt, rust, smoothstep(0.36, 0.68, macro));
-      float ice = smoothstep(0.84, 0.94, abs(vLocalDir.z) + (macro - 0.5) * 0.1);
-      surfLinear = mix(surfLinear, vec3(0.88, 0.90, 0.94), ice);
+      surfLinear = uHasPlanetTex > 0.5
+        ? mapSample * (0.88 + 0.24 * crater)
+        : mix(basalt, rust, smoothstep(0.36, 0.68, macro));
+      if (uHasPlanetTex < 0.5) {
+        float ice = smoothstep(0.84, 0.94, abs(vLocalDir.z) + (macro - 0.5) * 0.1);
+        surfLinear = mix(surfLinear, vec3(0.88, 0.90, 0.94), ice);
+      }
       terminatorSoft = 0.06;
       specMask = 0.04;
     } else if (uStyle < 4.5) {
@@ -405,14 +581,13 @@ void main() {
       vec3 zoneCream = vec3(0.84, 0.76, 0.62);
       vec3 beltRust = vec3(0.46, 0.23, 0.12);
       vec3 beltOchre = vec3(0.68, 0.45, 0.26);
-      surfLinear = mix(beltRust, zoneCream, clamp(bandSig * 0.72 + fineBand * 0.28, 0.0, 1.0));
-      surfLinear = mix(surfLinear, beltOchre, fbm3(vLocalDir * 6.5 + s) * 0.42);
-
-      // Great Red Spot at lat ~ -22 deg (lat ~ -0.37)
+      vec3 procJup = mix(beltRust, zoneCream, clamp(bandSig * 0.72 + fineBand * 0.28, 0.0, 1.0));
+      procJup = mix(procJup, beltOchre, fbm3(vLocalDir * 6.5 + s) * 0.42);
       float dLat = (lat + 0.37) / 0.11;
       float dLon = atan(sin(lon - 0.7), cos(lon - 0.7)) / 0.24;
       float grs = exp(-(dLat * dLat + dLon * dLon) * 1.45);
-      surfLinear = mix(surfLinear, vec3(0.68, 0.17, 0.09), grs * 0.85);
+      procJup = mix(procJup, vec3(0.68, 0.17, 0.09), grs * 0.85);
+      surfLinear = uHasPlanetTex > 0.5 ? mix(mapSample, procJup, 0.22) : procJup;
       terminatorSoft = 0.11;
       specMask = 0.06;
     } else if (uStyle < 5.5) {
@@ -422,9 +597,10 @@ void main() {
       float bands = sin((lat + (turb - 0.5) * 0.04) * 32.0) * 0.5 + 0.5;
       vec3 cream = vec3(0.82, 0.74, 0.54);
       vec3 amber = vec3(0.58, 0.46, 0.30);
-      surfLinear = mix(amber, cream, bands * 0.75 + 0.15);
+      vec3 procSat = mix(amber, cream, bands * 0.75 + 0.15);
       float northHex = smoothstep(0.82, 0.96, lat);
-      surfLinear = mix(surfLinear, vec3(0.32, 0.42, 0.48), northHex * 0.65);
+      procSat = mix(procSat, vec3(0.32, 0.42, 0.48), northHex * 0.65);
+      surfLinear = uHasPlanetTex > 0.5 ? mix(mapSample, procSat, 0.2) : procSat;
       terminatorSoft = 0.11;
       specMask = 0.05;
     } else if (uStyle < 6.5 || uStyle > 10.5) {
@@ -435,13 +611,15 @@ void main() {
       if (isNep) {
         vec3 deepAzure = vec3(0.06, 0.16, 0.58);
         vec3 cobaltBand = vec3(0.14, 0.32, 0.76);
-        surfLinear = mix(deepAzure, cobaltBand, 0.5 + 0.5 * sin(lat * 16.0 + turb));
+        vec3 procNep = mix(deepAzure, cobaltBand, 0.5 + 0.5 * sin(lat * 16.0 + turb));
         float cirrus = smoothstep(0.68, 0.84, fbm3(vec3(vLocalDir.xy * 2.5, lat * 26.0) + s));
-        surfLinear = mix(surfLinear, vec3(0.82, 0.90, 1.0), cirrus * 0.55);
+        procNep = mix(procNep, vec3(0.82, 0.90, 1.0), cirrus * 0.55);
+        surfLinear = uHasPlanetTex > 0.5 ? mix(mapSample, procNep, 0.25) : procNep;
       } else {
         vec3 aqua = vec3(0.42, 0.72, 0.78);
         vec3 polar = vec3(0.62, 0.84, 0.88);
-        surfLinear = mix(aqua, polar, smoothstep(0.45, 0.95, abs(lat)) * 0.55 + turb * 0.12);
+        vec3 procUra = mix(aqua, polar, smoothstep(0.45, 0.95, abs(lat)) * 0.55 + turb * 0.12);
+        surfLinear = uHasPlanetTex > 0.5 ? mix(mapSample, procUra, 0.2) : procUra;
       }
       terminatorSoft = 0.12;
       specMask = 0.08;
@@ -485,12 +663,31 @@ void main() {
 
   float bumpDot = max(0.0, dot(bumpN, L));
   float ringShadow = computeRingShadowFactor(vLocalDir * 1.0, L);
+
+  // Mutual moon-on-planet eclipse umbra shadow test (Jupiter Galilean moons / Earth Moon)
+  float moonEclipse = 1.0;
+  if (uKind < 0.5 || (uStyle > 3.5 && uStyle < 4.5)) {
+    for (int ei = 0; ei < 4; ei++) {
+      vec4 mc = uEclipseCasters[ei];
+      if (mc.w > 0.001) {
+        vec3 toCaster = mc.xyz - vWorldPos;
+        float alongL = dot(toCaster, L);
+        if (alongL > 0.0) {
+          float perp = length(toCaster - L * alongL);
+          float umbra = smoothstep(mc.w * 0.65, mc.w * 1.35, perp);
+          moonEclipse = min(moonEclipse, mix(0.08, 1.0, umbra));
+        }
+      }
+    }
+  }
+
+  float totalShadow = ringShadow * moonEclipse;
   // Real space illumination: deep dark night side with terminator softness scaled by atmosphere
   float litTerm = smoothstep(-terminatorSoft, terminatorSoft + 0.18, rawNdotL) * (0.35 + 0.65 * bumpDot);
-  float diffuse = earthshine + max(0.0, litTerm) * ringShadow;
+  float diffuse = earthshine + max(0.0, litTerm) * totalShadow;
 
   vec3 H = normalize(L + V);
-  float spec = pow(max(0.0, dot(bumpN, H)), 38.0) * specMask * smoothstep(0.0, 0.15, rawNdotL) * ringShadow;
+  float spec = pow(max(0.0, dot(bumpN, H)), 38.0) * specMask * smoothstep(0.0, 0.15, rawNdotL) * totalShadow;
   vec3 lit = surfLinear * diffuse + vec3(1.0, 0.97, 0.92) * spec;
 
   if (nightEmission > 0.0) {
@@ -503,7 +700,7 @@ void main() {
     // Warm sunset Rayleigh-scatter amber band along terminator for Earth/Mars/Titan
     float sunsetBand = exp(-pow(rawNdotL * 4.5, 2.0)) * (uKind < 0.5 || abs(uStyle - 3.0) < 0.5 ? 0.55 : 0.15);
     vec3 rimCol = mix(atmLin, vec3(0.98, 0.42, 0.15), sunsetBand);
-    lit += rimCol * rim * (0.04 + 1.12 * dayTerm) * ringShadow;
+    lit += rimCol * rim * (0.04 + 1.12 * dayTerm) * totalShadow;
   }
 
   fragColor = vec4(pow(acesFilm(lit), vec3(1.0 / 2.2)), 1.0);
@@ -719,6 +916,7 @@ uniform vec3 uColor;
 uniform float uAlpha;
 uniform float uSpikes;
 uniform float uIsGravLens;
+uniform float uFlare;
 
 vec3 acesFilm(vec3 x) {
   return clamp((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14), 0.0, 1.0);
@@ -748,8 +946,16 @@ void main() {
     float sy = exp(-abs(vLocal.x) * 38.0) * exp(-abs(vLocal.y) * 3.8);
     spike = (sx + sy) * 0.55 * (1.0 - r);
   }
-  float a = clamp((glow + spike) * uAlpha, 0.0, 1.0);
-  vec3 col = mix(linCol, vec3(1.0, 0.98, 0.95), clamp(spike + glow * 0.4, 0.0, 1.0));
+  // Optical SpaceEngine anamorphic horizontal cyan flare + chromatic aperture halo ring
+  float anamorphic = 0.0;
+  vec3 flareTint = vec3(0.0);
+  if (uFlare > 0.5) {
+    anamorphic = exp(-abs(vLocal.y) * 58.0) * exp(-abs(vLocal.x) * 1.9) * 0.38 * (1.0 - r);
+    float chromaRing = exp(-pow((r - 0.52) * 22.0, 2.0)) * 0.14;
+    flareTint = vec3(0.35, 0.72, 1.0) * anamorphic + vec3(0.95, 0.62, 0.32) * chromaRing;
+  }
+  float a = clamp((glow + spike + anamorphic) * uAlpha, 0.0, 1.0);
+  vec3 col = mix(linCol, vec3(1.0, 0.98, 0.95), clamp(spike + glow * 0.4, 0.0, 1.0)) + flareTint;
   fragColor = vec4(pow(acesFilm(col), vec3(1.0 / 2.2)), a);
 }
 `;
@@ -785,6 +991,8 @@ export class SpaceEngine3dRenderer {
   private skyTexture: WebGLTexture;
   private gibsTexture: WebGLTexture | null = null;
   private useGibsTexture = false;
+  private planetTextures = new Map<string, WebGLTexture>();
+  private missingPlanetTextures = new Set<string>();
 
   private staticLineData: { positions: Float32Array; colors: Float32Array; vertexCount: number } | null =
     null;
@@ -1162,16 +1370,44 @@ export class SpaceEngine3dRenderer {
     gl.bindVertexArray(null);
   }
 
+  private getOrCreatePlanetTexture(bodyId: string): WebGLTexture | null {
+    const existing = this.planetTextures.get(bodyId);
+    if (existing) return existing;
+    if (this.missingPlanetTextures.has(bodyId)) return null;
+
+    const canvas = buildPlanetaryTextureAtlasCanvas(bodyId);
+    if (!canvas) {
+      this.missingPlanetTextures.add(bodyId);
+      return null;
+    }
+    const gl = this.gl;
+    const tex = gl.createTexture();
+    if (!tex) {
+      this.missingPlanetTextures.add(bodyId);
+      return null;
+    }
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+    this.planetTextures.set(bodyId, tex);
+    return tex;
+  }
+
   public computeViewProj(
     width: number,
     height: number,
     eye: Vec3,
     target: Vec3,
     far = 8000,
+    worldUp: Vec3 = [0, 0, 1],
+    near = 0.25,
   ): Mat4 {
     const aspect = width / Math.max(1, height);
-    const proj = perspectiveMat4((48 * Math.PI) / 180, aspect, 0.25, far);
-    const view = lookAtMat4(eye, target, [0, 0, 1]);
+    const proj = perspectiveMat4((48 * Math.PI) / 180, aspect, near, far);
+    const view = lookAtMat4(eye, target, worldUp);
     return multiplyMat4(proj, view);
   }
 
@@ -1189,10 +1425,12 @@ export class SpaceEngine3dRenderer {
     gl.clearColor(0.002, 0.003, 0.008, 1.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
-    const viewProj = this.computeViewProj(width, height, eye, target);
+    const worldUp: Vec3 = data.worldUp ?? [0, 0, 1];
+    const near = data.nearPlane ?? 0.25;
+    const viewProj = this.computeViewProj(width, height, eye, target, 8000, worldUp, near);
     const invViewProj = invertMat4(viewProj);
 
-    // 0. Deep-Space Procedural Skybox (Milky Way Galactic Plane + Pinpoint Planck Starfield)
+    // 0. Deep-Space Procedural Skybox (Milky Way Galactic Plane + Sidereal GMST + Horizon Sky Dome)
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.BLEND);
@@ -1202,6 +1440,18 @@ export class SpaceEngine3dRenderer {
     gl.uniform1i(gl.getUniformLocation(this.skyProg, 'uSkyTex'), 1);
     gl.uniformMatrix4fv(gl.getUniformLocation(this.skyProg, 'uInvViewProj'), false, invViewProj);
     gl.uniform3f(gl.getUniformLocation(this.skyProg, 'uCameraPos'), eye[0], eye[1], eye[2]);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uSkyExposure'), data.skyExposure ?? 1.0);
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uSkyRotZ'), data.skyRotationZRad ?? 0);
+    const hor = data.horizon;
+    gl.uniform1f(gl.getUniformLocation(this.skyProg, 'uHorizonActive'), hor?.active ? 1 : 0);
+    const hZen = hor?.zenith ?? [0, 0, 1];
+    const hSun = hor?.solarDir ?? [1, 0, 0];
+    gl.uniform3f(gl.getUniformLocation(this.skyProg, 'uHorizonZenith'), hZen[0], hZen[1], hZen[2]);
+    gl.uniform1f(
+      gl.getUniformLocation(this.skyProg, 'uSolarAltDeg'),
+      hor?.solarAltitudeDeg ?? -30,
+    );
+    gl.uniform3f(gl.getUniformLocation(this.skyProg, 'uHorizonSunDir'), hSun[0], hSun[1], hSun[2]);
     gl.bindVertexArray(this.skyVao);
     gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
 
@@ -1314,10 +1564,24 @@ export class SpaceEngine3dRenderer {
       this.useGibsTexture && this.gibsTexture ? this.gibsTexture : this.earthTexture,
     );
     gl.uniform1i(gl.getUniformLocation(this.sphereProg, 'uEarthTex'), 0);
+    gl.uniform1i(gl.getUniformLocation(this.sphereProg, 'uPlanetTex'), 2);
+
+    const casters = data.eclipseCasters ?? [];
+    for (let ei = 0; ei < 4; ei++) {
+      const c = casters[ei];
+      const uLoc = gl.getUniformLocation(this.sphereProg, `uEclipseCasters[${ei}]`);
+      if (c) {
+        gl.uniform4f(uLoc, c.position[0], c.position[1], c.position[2], c.radius);
+      } else {
+        gl.uniform4f(uLoc, 0, 0, 0, 0);
+      }
+    }
 
     const locCenter = gl.getUniformLocation(this.sphereProg, 'uCenter');
     const locRadius = gl.getUniformLocation(this.sphereProg, 'uRadius');
     const locSpin = gl.getUniformLocation(this.sphereProg, 'uSpinRad');
+    const locTilt = gl.getUniformLocation(this.sphereProg, 'uAxialTiltRad');
+    const locHasPlanetTex = gl.getUniformLocation(this.sphereProg, 'uHasPlanetTex');
     const locKind = gl.getUniformLocation(this.sphereProg, 'uKind');
     const locStyle = gl.getUniformLocation(this.sphereProg, 'uStyle');
     const locGas = gl.getUniformLocation(this.sphereProg, 'uIsGasGiant');
@@ -1330,14 +1594,31 @@ export class SpaceEngine3dRenderer {
     const locRingOuter = gl.getUniformLocation(this.sphereProg, 'uRingOuter');
     const locRingTiltX = gl.getUniformLocation(this.sphereProg, 'uRingTiltX');
     const locRingTiltY = gl.getUniformLocation(this.sphereProg, 'uRingTiltY');
+    const locCutaway = gl.getUniformLocation(this.sphereProg, 'uCutaway');
+    const locCutRadii = gl.getUniformLocation(this.sphereProg, 'uCutRadii');
+    const locCutCol0 = gl.getUniformLocation(this.sphereProg, 'uCutCol0');
+    const locCutCol1 = gl.getUniformLocation(this.sphereProg, 'uCutCol1');
+    const locCutCol2 = gl.getUniformLocation(this.sphereProg, 'uCutCol2');
+    const locCutCol3 = gl.getUniformLocation(this.sphereProg, 'uCutCol3');
 
     for (const sp of data.spheres) {
       if (sp.kind === 5) continue; // Galaxies render via dedicated disk + core bulge
-      const useLowLod = sp.kind === 4 || (sp.kind !== 0 && sp.radius < 2.2);
+      const useLowLod = !sp.cutaway && (sp.kind === 4 || (sp.kind !== 0 && sp.radius < 2.2));
       gl.bindVertexArray(useLowLod ? this.lowSphereVao : this.sphereVao);
+
+      const pTex = sp.albedoId ? this.getOrCreatePlanetTexture(sp.albedoId) : null;
+      if (pTex) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, pTex);
+        gl.uniform1f(locHasPlanetTex, 1);
+      } else {
+        gl.uniform1f(locHasPlanetTex, 0);
+      }
+
       gl.uniform3f(locCenter, sp.position[0], sp.position[1], sp.position[2]);
       gl.uniform1f(locRadius, sp.radius);
       gl.uniform1f(locSpin, elapsedSec * sp.spinSpeed);
+      gl.uniform1f(locTilt, sp.axialTiltRad ?? 0);
       gl.uniform1f(locKind, sp.kind);
       gl.uniform1f(locStyle, sp.bodyStyle ?? 10);
       gl.uniform1f(locGas, sp.isGasGiant ? 1 : 0);
@@ -1358,6 +1639,35 @@ export class SpaceEngine3dRenderer {
         gl.uniform1f(locRingTiltX, sp.ring.tiltXRad);
         gl.uniform1f(locRingTiltY, sp.ring.tiltYRad);
       }
+
+      if (sp.cutaway && sp.cutaway.layers.length > 0) {
+        const layers = [...sp.cutaway.layers].sort(
+          (a, b) => a.outerRadiusFrac - b.outerRadiusFrac,
+        );
+        const l0 = layers[0];
+        const l1 = layers[1] ?? l0;
+        const l2 = layers[2] ?? l1;
+        const l3 = layers[3] ?? l2;
+        if (l0 && l1 && l2 && l3) {
+          gl.uniform1f(locCutaway, 1);
+          gl.uniform4f(
+            locCutRadii,
+            l0.outerRadiusFrac,
+            l1.outerRadiusFrac,
+            l2.outerRadiusFrac,
+            1.0,
+          );
+          gl.uniform3f(locCutCol0, l0.color[0] / 255, l0.color[1] / 255, l0.color[2] / 255);
+          gl.uniform3f(locCutCol1, l1.color[0] / 255, l1.color[1] / 255, l1.color[2] / 255);
+          gl.uniform3f(locCutCol2, l2.color[0] / 255, l2.color[1] / 255, l2.color[2] / 255);
+          gl.uniform3f(locCutCol3, l3.color[0] / 255, l3.color[1] / 255, l3.color[2] / 255);
+        } else {
+          gl.uniform1f(locCutaway, 0);
+        }
+      } else {
+        gl.uniform1f(locCutaway, 0);
+      }
+
       gl.drawElements(
         gl.TRIANGLES,
         useLowLod ? this.lowSphereIndexCount : this.sphereIndexCount,
@@ -1438,7 +1748,12 @@ export class SpaceEngine3dRenderer {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE);
         gl.uniformMatrix4fv(gl.getUniformLocation(this.haloProg, 'uViewProj'), false, viewProj);
         gl.uniform3f(gl.getUniformLocation(this.haloProg, 'uCameraPos'), eye[0], eye[1], eye[2]);
-        gl.uniform3f(gl.getUniformLocation(this.haloProg, 'uWorldUp'), 0, 0, 1);
+        gl.uniform3f(
+          gl.getUniformLocation(this.haloProg, 'uWorldUp'),
+          worldUp[0],
+          worldUp[1],
+          worldUp[2],
+        );
 
         const hCenter = gl.getUniformLocation(this.haloProg, 'uCenter');
         const hRadius = gl.getUniformLocation(this.haloProg, 'uRadius');
@@ -1446,6 +1761,7 @@ export class SpaceEngine3dRenderer {
         const hAlpha = gl.getUniformLocation(this.haloProg, 'uAlpha');
         const hSpikes = gl.getUniformLocation(this.haloProg, 'uSpikes');
         const hGrav = gl.getUniformLocation(this.haloProg, 'uIsGravLens');
+        const hFlare = gl.getUniformLocation(this.haloProg, 'uFlare');
 
         for (const sp of halos) {
           if (!sp.halo) continue;
@@ -1460,6 +1776,7 @@ export class SpaceEngine3dRenderer {
           gl.uniform1f(hAlpha, sp.halo.alpha);
           gl.uniform1f(hSpikes, sp.halo.spikes ? 1 : 0);
           gl.uniform1f(hGrav, sp.halo.isGravitationalLens ? 1 : 0);
+          gl.uniform1f(hFlare, sp.halo.lensFlare ? 1 : 0);
           gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
         }
         gl.depthMask(true);
@@ -1497,6 +1814,10 @@ export class SpaceEngine3dRenderer {
     gl.deleteTexture(this.earthTexture);
     gl.deleteTexture(this.skyTexture);
     if (this.gibsTexture) gl.deleteTexture(this.gibsTexture);
+    for (const tex of this.planetTextures.values()) {
+      gl.deleteTexture(tex);
+    }
+    this.planetTextures.clear();
     gl.deleteProgram(this.skyProg);
     gl.deleteProgram(this.sphereProg);
     gl.deleteProgram(this.ringProg);

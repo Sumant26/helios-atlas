@@ -54,8 +54,22 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await page.getByTestId('solar-scale-mode-btn').click();
     await expect(page.getByTestId('graphics-quality-btn')).toContainText('GFX: SPACEENGINE');
     await page.getByTestId('graphics-quality-btn').click();
+    await expect(page.getByTestId('flight-mode-toggle')).toContainText('MODE: ORBIT');
+    await page.getByTestId('flight-mode-toggle').click();
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('FREE-FLY COCKPIT');
+    await page.getByTestId('flight-mode-hud').getByRole('button', { name: 'EXIT' }).click();
+    await expect(page.getByTestId('flight-mode-toggle')).toContainText('MODE: ORBIT');
+    await page.getByTestId('share-view-btn').click();
+    await expect(page.getByTestId('share-view-btn')).toContainText('LINK COPIED');
     await expect(page.getByTestId('graphics-quality-btn')).toContainText('GFX: RADAR');
     await page.getByTestId('graphics-quality-btn').click();
+    await expect(page.getByTestId('flight-mode-toggle')).toContainText('MODE: ORBIT');
+    await page.getByTestId('flight-mode-toggle').click();
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('FREE-FLY COCKPIT');
+    await page.getByTestId('flight-mode-hud').getByRole('button', { name: 'EXIT' }).click();
+    await expect(page.getByTestId('flight-mode-toggle')).toContainText('MODE: ORBIT');
+    await page.getByTestId('share-view-btn').click();
+    await expect(page.getByTestId('share-view-btn')).toContainText('LINK COPIED');
 
     // Search for Orion constellation, open dossier, altitude curve, star chart, and 2x2 mosaic
     await page.getByRole('button', { name: 'Open universal search' }).click();
@@ -177,6 +191,7 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await page.getByTestId('launches-crew-panel').getByRole('button', { name: 'ISRO', exact: true }).click();
     await expect(page.getByTestId('launches-crew-panel')).toContainText('ISRO');
 
+    // Return briefly via Compare -> 3D Atlas and check Mars 3D Cutaway + Surface Horizon launcher
     await page.getByRole('button', { name: /Compare/i }).click();
     await expect(page.getByTestId('compare-panel')).toContainText(
       'Side-by-Side Object Comparison',
@@ -216,6 +231,37 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await expect(page.getByTestId('space-viewport')).toBeVisible();
     await expect(page.getByTestId('object-dossier')).toBeVisible();
+
+    expect(pageErrors).toEqual([]);
+  });
+
+  test('verifies SpaceEngine 3D cutaway, Fly-To, and Solar System Scope Surface Horizon mode', async ({
+    page,
+  }) => {
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+
+    await page.goto('/');
+    await expect(page.getByTestId('space-3d-canvas')).toBeVisible();
+
+    const dossier = page.getByTestId('object-dossier');
+    await page.getByText('Mars').first().click();
+    await expect(dossier).toContainText('Mars');
+    await expect(dossier.getByTestId('toggle-3d-cutaway-btn')).toBeVisible();
+    await dossier.getByTestId('toggle-3d-cutaway-btn').click();
+    await expect(dossier.getByTestId('toggle-3d-cutaway-btn')).toContainText('3D CUTAWAY: ON');
+    await dossier.getByTestId('fly-to-object-btn').click();
+
+    // Launch Surface Horizon Planetarium from Sky Pass and pan to North compass
+    await page.getByRole('button', { name: /Sky Pass/i }).click();
+    await expect(page.getByTestId('open-horizon-3d-btn')).toBeVisible();
+    await page.getByTestId('open-horizon-3d-btn').click();
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('SURFACE HORIZON');
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('SUN');
+    await page.getByTestId('flight-mode-hud').getByRole('button', { name: 'N', exact: true }).click();
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('AZ 0°');
+    await page.getByTestId('flight-mode-hud').getByRole('button', { name: 'EXIT' }).click();
+    await expect(page.getByTestId('flight-mode-toggle')).toContainText('MODE: ORBIT');
 
     expect(pageErrors).toEqual([]);
   });

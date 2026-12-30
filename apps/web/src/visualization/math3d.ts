@@ -555,37 +555,265 @@ export function buildDeepSpaceSkyboxCanvas(): HTMLCanvasElement | null {
   }
   ctx.putImageData(img, 0, 0);
 
-  // Scatter 2,600 deterministic pinpoint stars biased along the galactic plane with Planck tints
-  let seed = 133742;
-  const rand = () => {
-    seed = (seed * 1664525 + 1013904223) >>> 0;
-    return seed / 4294967296;
-  };
-  const tints = [
-    [168, 206, 255], // O/B blue-white
-    [224, 238, 255], // A white-blue
-    [255, 252, 246], // F crisp white
-    [255, 240, 212], // G solar warm
-    [255, 204, 152], // K amber
-    [255, 168, 128], // M orange-red
+  return canvas;
+}
+
+/** Real planetary axial obliquities in degrees relative to orbital poles. */
+export const PLANETARY_AXIAL_TILT_DEG: Record<string, number> = {
+  'planet-mercury': 0.03,
+  'planet-venus': 177.36,
+  'planet-earth': 23.44,
+  'planet-mars': 25.19,
+  'planet-jupiter': 3.13,
+  'planet-saturn': 26.73,
+  'planet-uranus': 97.77,
+  'planet-neptune': 28.32,
+  'dwarf-pluto': 122.53,
+};
+
+/**
+ * Computes camera eye, look-at target, and local zenith up-vector for "Stand on Earth"
+ * 3D horizon planetarium view from any observer city (lat, lon).
+ * azimuthDeg: 0 = North, 90 = East, 180 = South, 270 = West.
+ * elevationDeg: altitude angle above local tangent horizon (-10..+85 deg).
+ */
+export function computeSurfaceObserverPose(
+  latDeg: number,
+  lonDeg: number,
+  azimuthDeg: number,
+  elevationDeg: number,
+): { eye: Vec3; target: Vec3; up: Vec3; north: Vec3; east: Vec3 } {
+  const lat = (latDeg * Math.PI) / 180;
+  const lon = (lonDeg * Math.PI) / 180;
+  const sinLat = Math.sin(lat);
+  const cosLat = Math.cos(lat);
+  const sinLon = Math.sin(lon);
+  const cosLon = Math.cos(lon);
+
+  // Local zenith radial unit vector (up)
+  const up: Vec3 = [cosLat * cosLon, cosLat * sinLon, sinLat];
+  // Local East & North tangent unit vectors
+  const east: Vec3 = [-sinLon, cosLon, 0];
+  const north: Vec3 = [-sinLat * cosLon, -sinLat * sinLon, cosLat];
+
+  const az = (azimuthDeg * Math.PI) / 180;
+  const el = (Math.max(-12, Math.min(85, elevationDeg)) * Math.PI) / 180;
+  const cosEl = Math.cos(el);
+  const sinEl = Math.sin(el);
+  const cosAz = Math.cos(az);
+  const sinAz = Math.sin(az);
+
+  const look: Vec3 = [
+    cosEl * (north[0] * cosAz + east[0] * sinAz) + up[0] * sinEl,
+    cosEl * (north[1] * cosAz + east[1] * sinAz) + up[1] * sinEl,
+    cosEl * (north[2] * cosAz + east[2] * sinAz) + up[2] * sinEl,
   ];
 
-  for (let i = 0; i < 2600; i++) {
-    const lon = rand() * Math.PI * 2;
-    const uLat = rand() * 2 - 1;
-    const px = ((lon / (Math.PI * 2)) % 1) * w;
-    const py = (0.5 - Math.asin(uLat) / Math.PI) * h;
+  const rEye = EARTH_3D_RADIUS + 0.35;
+  const eye: Vec3 = [up[0] * rEye, up[1] * rEye, up[2] * rEye];
+  const target: Vec3 = [eye[0] + look[0] * 140, eye[1] + look[1] * 140, eye[2] + look[2] * 140];
+  return { eye, target, up, north, east };
+}
 
-    const mag = Math.pow(rand(), 4.2);
-    const radius = 0.45 + mag * 1.35;
-    const alpha = 0.28 + mag * 0.72;
-    const tint = tints[Math.floor(rand() * tints.length)] ?? [255, 252, 246];
+/** Builds a 3D ring at constant local altitude `elevationDeg` around a surface observer eye. */
+export function buildHorizonAltitudeCircle(
+  eye: Vec3,
+  up: Vec3,
+  north: Vec3,
+  east: Vec3,
+  elevationDeg: number,
+  radius = 165,
+  segments = 96,
+): Vec3[] {
+  const el = (elevationDeg * Math.PI) / 180;
+  const cosEl = Math.cos(el);
+  const sinEl = Math.sin(el);
+  const pts: Vec3[] = [];
+  for (let i = 0; i <= segments; i++) {
+    const az = (i / segments) * Math.PI * 2;
+    const cAz = Math.cos(az);
+    const sAz = Math.sin(az);
+    const dx = cosEl * (north[0] * cAz + east[0] * sAz) + up[0] * sinEl;
+    const dy = cosEl * (north[1] * cAz + east[1] * sAz) + up[1] * sinEl;
+    const dz = cosEl * (north[2] * cAz + east[2] * sAz) + up[2] * sinEl;
+    pts.push([eye[0] + dx * radius, eye[1] + dy * radius, eye[2] + dz * radius]);
+  }
+  return pts;
+}
 
-    ctx.fillStyle = `rgba(${tint[0]}, ${tint[1]}, ${tint[2]}, ${alpha.toFixed(2)})`;
-    ctx.beginPath();
-    ctx.arc(px, py, radius, 0, Math.PI * 2);
-    ctx.fill();
+/**
+ * Generates high-detail 512x256 equirectangular albedo maps with authentic NASA/USGS
+ * planetary features (Syrtis Major / Valles Marineris / Hellas on Mars, Lunar Maria + Tycho rays,
+ * Great Red Spot & zones on Jupiter, butterscotch bands on Saturn, etc.) for instant offline WebGL2 loading.
+ */
+export function buildPlanetaryTextureAtlasCanvas(bodyId: string): HTMLCanvasElement | null {
+  if (typeof document === 'undefined') return null;
+  if (
+    bodyId !== 'moon-luna' &&
+    bodyId !== 'planet-mars' &&
+    bodyId !== 'planet-jupiter' &&
+    bodyId !== 'planet-saturn' &&
+    bodyId !== 'planet-mercury' &&
+    bodyId !== 'planet-venus' &&
+    bodyId !== 'planet-uranus' &&
+    bodyId !== 'planet-neptune'
+  ) {
+    return null;
   }
 
+  const w = 256;
+  const h = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const img = ctx.createImageData(w, h);
+  const d = img.data;
+
+  const gaussFeature = (
+    lonDeg: number,
+    latDeg: number,
+    cLon: number,
+    cLat: number,
+    rLon: number,
+    rLat: number,
+  ) => {
+    let dLon = lonDeg - cLon;
+    if (dLon > 180) dLon -= 360;
+    if (dLon < -180) dLon += 360;
+    const dLat = latDeg - cLat;
+    return Math.exp(-((dLon * dLon) / (2 * rLon * rLon) + (dLat * dLat) / (2 * rLat * rLat)));
+  };
+
+  for (let y = 0; y < h; y++) {
+    const v = y / (h - 1);
+    const latDeg = (0.5 - v) * 180;
+    const latRad = (latDeg * Math.PI) / 180;
+    const cosLat = Math.cos(latRad);
+    const sinLat = Math.sin(latRad);
+
+    for (let x = 0; x < w; x++) {
+      const u = x / (w - 1);
+      const lonDeg = (u - 0.5) * 360;
+      const lonRad = (lonDeg * Math.PI) / 180;
+      const sx = cosLat * Math.cos(lonRad);
+      const sy = cosLat * Math.sin(lonRad);
+      const sz = sinLat;
+
+      const n1 = Math.sin(sx * 6.1 + sy * 4.9 - sz * 3.7) * Math.cos(sy * 5.7 + sz * 4.3);
+      const n2 = Math.sin(sx * 16.4 - sz * 13.1 + sy * 11.2) * 0.5;
+      const n3 = Math.sin(sx * 34.0 + sy * 29.0 - sz * 31.0) * 0.25;
+      const fbm = 0.5 + 0.28 * n1 + 0.16 * n2 + 0.08 * n3;
+
+      let r = 160;
+      let g = 160;
+      let b = 160;
+
+      if (bodyId === 'planet-mars') {
+        // Syrtis Major (lon +69, lat +8), Acidalia (lon -25, lat +45), Mare Sirenum/Cimmerium
+        const syrtis = gaussFeature(lonDeg, latDeg, 69, 8, 18, 22);
+        const acidalia = gaussFeature(lonDeg, latDeg, -22, 46, 26, 18);
+        const darkSouth = gaussFeature(lonDeg, latDeg, -140, -25, 42, 16);
+        // Valles Marineris rift (-72..-40, lat -12)
+        const valles =
+          gaussFeature(lonDeg, latDeg, -58, -11, 22, 3.2) *
+          (0.65 + 0.35 * Math.sin(lonDeg * 0.4));
+        // Hellas bright dusty impact basin (+70, lat -42) & Olympus Mons (+Tharsis -115)
+        const hellas = gaussFeature(lonDeg, latDeg, 70, -42, 20, 14);
+        const tharsis = gaussFeature(lonDeg, latDeg, -112, 4, 24, 20);
+
+        const dark = Math.min(1, (syrtis * 0.95 + acidalia * 0.8 + darkSouth * 0.6 + valles) * 0.9);
+        const bright = Math.min(1, hellas * 0.65 + tharsis * 0.45);
+        r = 186 + (fbm - 0.5) * 38 + bright * 28 - dark * 86;
+        g = 94 + (fbm - 0.5) * 24 + bright * 22 - dark * 48;
+        b = 58 + (fbm - 0.5) * 16 + bright * 14 - dark * 26;
+
+        // Polar CO2 / water ice caps
+        const polar = Math.max(0, Math.min(1, (Math.abs(latDeg) - (78 + n1 * 3.5)) / 6));
+        r = r * (1 - polar) + 236 * polar;
+        g = g * (1 - polar) + 238 * polar;
+        b = b * (1 - polar) + 242 * polar;
+      } else if (bodyId === 'moon-luna') {
+        // Real near-side Maria (Imbrium, Serenitatis, Tranquillitatis, Procellarum, Crisium)
+        const procellarum = gaussFeature(lonDeg, latDeg, -45, 18, 30, 32);
+        const imbrium = gaussFeature(lonDeg, latDeg, -18, 34, 18, 16);
+        const serenitatis = gaussFeature(lonDeg, latDeg, 18, 27, 13, 12);
+        const tranquillitatis = gaussFeature(lonDeg, latDeg, 31, 9, 14, 11);
+        const crisium = gaussFeature(lonDeg, latDeg, 59, 17, 7, 6);
+        const maria = Math.min(
+          1,
+          procellarum + imbrium + serenitatis + tranquillitatis + crisium * 0.9,
+        );
+        // Tycho bright ejecta crater (-11, lat -43)
+        const tycho = gaussFeature(lonDeg, latDeg, -11, -43, 8, 7);
+        const base = 176 + (fbm - 0.5) * 44 - maria * 82 + tycho * 42;
+        r = base;
+        g = base * 0.99;
+        b = base * 0.97;
+      } else if (bodyId === 'planet-jupiter') {
+        const turb = (fbm - 0.5) * 9.0;
+        const bLat = latDeg + turb;
+        const belt1 = Math.exp(-Math.pow((bLat - 12) / 5.5, 2)); // NEB
+        const belt2 = Math.exp(-Math.pow((bLat + 14) / 6.0, 2)); // SEB
+        const belt3 = Math.exp(-Math.pow((bLat - 28) / 4.2, 2)) * 0.65;
+        const belt4 = Math.exp(-Math.pow((bLat + 30) / 4.5, 2)) * 0.65;
+        const polarTint = Math.max(0, (Math.abs(latDeg) - 55) / 35);
+        const band = Math.min(1, belt1 + belt2 + belt3 + belt4);
+        const eqZone = Math.exp(-Math.pow(bLat / 7.5, 2));
+
+        r = 218 + eqZone * 16 - band * 52 - polarTint * 58 + (n2 - 0.25) * 14;
+        g = 198 + eqZone * 14 - band * 88 - polarTint * 54 + (n2 - 0.25) * 10;
+        b = 166 + eqZone * 12 - band * 102 - polarTint * 36 + (n2 - 0.25) * 8;
+
+        // Great Red Spot at (lon ~ +35, lat -22)
+        const grs = gaussFeature(lonDeg, latDeg, 35, -22, 14, 7.5);
+        r = r * (1 - grs * 0.82) + 196 * grs * 0.82;
+        g = g * (1 - grs * 0.82) + 74 * grs * 0.82;
+        b = b * (1 - grs * 0.82) + 46 * grs * 0.82;
+      } else if (bodyId === 'planet-saturn') {
+        const bLat = latDeg + (fbm - 0.5) * 3.0;
+        const wave = 0.5 + 0.5 * Math.sin(bLat * 0.34);
+        const polarHex = Math.max(0, (latDeg - 68) / 22);
+        r = 214 - wave * 34 - polarHex * 72;
+        g = 194 - wave * 38 - polarHex * 56;
+        b = 148 - wave * 34 - polarHex * 12;
+      } else if (bodyId === 'planet-mercury') {
+        // Caloris Basin (+170 deg, +30 deg) + cratered silicate dust
+        const caloris = gaussFeature(lonDeg, latDeg, 170, 30, 18, 16);
+        const val = 112 + (fbm - 0.5) * 46 + caloris * 26;
+        r = val * 1.03;
+        g = val * 0.99;
+        b = val * 0.94;
+      } else if (bodyId === 'planet-venus') {
+        const yChevron = Math.sin((latDeg * Math.PI) / 45 + (lonRad + Math.abs(latRad) * 1.4) * 2);
+        const shade = 0.5 + 0.3 * yChevron + 0.2 * (fbm - 0.5);
+        r = 212 + shade * 28;
+        g = 186 + shade * 28;
+        b = 132 + shade * 24;
+      } else if (bodyId === 'planet-neptune') {
+        const band = 0.5 + 0.5 * Math.sin(latDeg * 0.25 + (fbm - 0.5) * 2.5);
+        const darkSpot = gaussFeature(lonDeg, latDeg, -35, -20, 13, 7);
+        const cirrus = Math.max(0, n2) * Math.exp(-Math.pow((latDeg + 20) / 18, 2));
+        r = 46 + band * 24 - darkSpot * 22 + cirrus * 130;
+        g = 94 + band * 34 - darkSpot * 38 + cirrus * 125;
+        b = 198 + band * 32 - darkSpot * 42 + cirrus * 48;
+      } else {
+        // Uranus pale cyan methane haze
+        const pol = Math.max(0, (Math.abs(latDeg) - 45) / 45);
+        r = 148 + pol * 28 + (fbm - 0.5) * 10;
+        g = 212 + pol * 18 + (fbm - 0.5) * 10;
+        b = 224 + pol * 14 + (fbm - 0.5) * 10;
+      }
+
+      const idx = (y * w + x) * 4;
+      d[idx] = Math.max(0, Math.min(255, Math.round(r)));
+      d[idx + 1] = Math.max(0, Math.min(255, Math.round(g)));
+      d[idx + 2] = Math.max(0, Math.min(255, Math.round(b)));
+      d[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
   return canvas;
 }

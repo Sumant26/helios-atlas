@@ -7,6 +7,13 @@ export type ObservatoryView = 'atlas' | 'sky' | 'launches' | 'compare' | 'radar'
 export type SatelliteConstellationGroup = 'none' | 'gps-ops' | 'galileo' | 'starlink' | 'amateur';
 export type SolarScaleMode = 'schematic' | 'true_proportions';
 export type GraphicsPreset = 'cinematic' | 'telemetry';
+export type FlightMode = 'orbit' | 'freefly' | 'horizon';
+
+export interface CameraPoseSnapshot {
+  yawDeg: number;
+  pitchDeg: number;
+  distance: number;
+}
 
 interface UiState {
   activeView: ObservatoryView;
@@ -32,6 +39,10 @@ interface UiState {
   graphicsPreset: GraphicsPreset;
   distanceMeasureMode: boolean;
   distanceMeasureTargetId: string | null;
+  flightMode: FlightMode;
+  cutawayMode: boolean;
+  flyToRequest: { id: string; nonce: number } | null;
+  shareCameraPose: CameraPoseSnapshot | null;
   tourActive: boolean;
   tourIndex: number;
   transferMission: { originId: string; targetId: string } | null;
@@ -63,6 +74,11 @@ interface UiState {
   setGraphicsPreset: (preset: GraphicsPreset) => void;
   setDistanceMeasureMode: (enabled: boolean) => void;
   setDistanceMeasureTargetId: (id: string | null) => void;
+  setFlightMode: (mode: FlightMode) => void;
+  setCutawayMode: (enabled: boolean) => void;
+  toggleCutawayMode: () => void;
+  requestFlyTo: (id: string) => void;
+  setShareCameraPose: (pose: CameraPoseSnapshot | null) => void;
   setTourActive: (active: boolean) => void;
   setTourIndex: (idx: number) => void;
   setActiveConstellation: (group: SatelliteConstellationGroup) => void;
@@ -105,6 +121,10 @@ export const useUiStore = create<UiState>((set) => ({
   graphicsPreset: 'cinematic',
   distanceMeasureMode: false,
   distanceMeasureTargetId: null,
+  flightMode: 'orbit',
+  cutawayMode: false,
+  flyToRequest: null,
+  shareCameraPose: null,
   tourActive: false,
   tourIndex: 0,
   transferMission: null,
@@ -152,6 +172,22 @@ export const useUiStore = create<UiState>((set) => ({
         : state.distanceMeasureTargetId,
     })),
   setDistanceMeasureTargetId: (distanceMeasureTargetId) => set({ distanceMeasureTargetId }),
+  setFlightMode: (flightMode) =>
+    set((state) => ({
+      flightMode,
+      activeView: 'atlas',
+      activeScale: flightMode === 'horizon' ? 'earth_orbit' : state.activeScale,
+    })),
+  setCutawayMode: (cutawayMode) => set({ cutawayMode }),
+  toggleCutawayMode: () => set((state) => ({ cutawayMode: !state.cutawayMode })),
+  requestFlyTo: (id) =>
+    set((state) => ({
+      selectedObjectId: id,
+      trackedObjectId: id,
+      activeView: 'atlas',
+      flyToRequest: { id, nonce: (state.flyToRequest?.nonce ?? 0) + 1 },
+    })),
+  setShareCameraPose: (shareCameraPose) => set({ shareCameraPose }),
   setTourActive: (tourActive) => set({ tourActive, activeView: 'atlas' }),
   setTourIndex: (tourIndex) => set({ tourIndex }),
   setActiveConstellation: (activeConstellation) => set({ activeConstellation }),

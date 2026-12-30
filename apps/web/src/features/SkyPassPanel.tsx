@@ -56,6 +56,7 @@ interface SkyPassPanelProps {
 
 export const SkyPassPanel: React.FC<SkyPassPanelProps> = ({ objects = BASELINE_SPACE_OBJECTS }) => {
   const selectObject = useUiStore((s) => s.selectObject);
+  const setFlightMode = useUiStore((s) => s.setFlightMode);
   const cities = useCityStore((s) => s.cities);
   const activeCityId = useCityStore((s) => s.activeCityId);
   const selectCity = useCityStore((s) => s.selectCity);
@@ -723,6 +724,22 @@ export const SkyPassPanel: React.FC<SkyPassPanelProps> = ({ objects = BASELINE_S
         {/* Polar Sky Dome, Polaris Alignment Clock & Horizon Planets */}
         <div className="grid grid-cols-1 gap-5 lg:grid-cols-3">
           <div className="space-y-4">
+            <div className="flex items-center justify-between border border-cyan-500/35 bg-cyan-500/10 px-3 py-2 font-mono text-[10px]">
+              <div>
+                <div className="font-semibold text-cyan-300 uppercase">3D Surface Planetarium</div>
+                <div className="text-[9px] text-slate-400">
+                  Stand in {cityLabel} &amp; look up at live 3D Milky Way &amp; satellites
+                </div>
+              </div>
+              <button
+                type="button"
+                data-testid="open-horizon-3d-btn"
+                onClick={() => setFlightMode('horizon')}
+                className="border border-cyan-400/60 bg-cyan-500/20 px-2 py-1 text-[9px] font-semibold text-cyan-100 hover:bg-cyan-500/30"
+              >
+                STAND ON SURFACE 3D
+              </button>
+            </div>
             <PolarSkyDome
               planets={sky.data?.planets ?? []}
               constellations={sky.data?.polarConstellations ?? []}

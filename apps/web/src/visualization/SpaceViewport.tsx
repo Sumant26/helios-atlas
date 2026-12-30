@@ -13,11 +13,15 @@ import {
   buildSatelliteFootprintCircle,
   compareSpaceObjects,
   computeAuroraOvalRings,
+  computeGmstRad,
   computeHohmannTransfer,
+  computeHorizonSkyBodies,
   computeSolarEclipseShadowInfo,
   computeSubsolarPoint,
   equatorialToCartesian,
+  equatorialToEcfUnit,
   formatLightTimeFromKm,
+  getBodyInteriorProfile,
   interpolateFlybyPositionLd,
   isSatelliteSunlitAt,
   propagateKeplerianAu,
@@ -32,6 +36,7 @@ import {
   type UniverseScale,
 } from '@helios/astro-core';
 import { clockStore } from '../state/clockStore.js';
+import { buildShareUrl } from '../state/urlSync.js';
 import { useFireballs, useSatelliteConstellation } from '../state/apiHooks.js';
 import { useCityStore } from '../state/cityStore.js';
 import { useUiStore, type SatelliteConstellationGroup } from '../state/uiStore.js';
@@ -59,9 +64,12 @@ import {
 } from './spaceEngineLayers.js';
 import {
   EARTH_3D_RADIUS,
+  PLANETARY_AXIAL_TILT_DEG,
   buildDeepSpaceSkyboxCanvas,
   buildEarthTextureCanvas,
+  buildHorizonAltitudeCircle,
   computeOrbitCameraEye,
+  computeSurfaceObserverPose,
   geoToEarth3d,
   projectWorldToScreen,
   type Mat4,
@@ -284,6 +292,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const showOrbits = useUiStore((s) => s.showOrbits);
   const showLabels = useUiStore((s) => s.showLabels);
   const selectObject = useUiStore((s) => s.selectObject);
+  const setTrackedObjectId = useUiStore((s) => s.setTrackedObjectId);
   const transferMission = useUiStore((s) => s.transferMission);
   const setTransferMission = useUiStore((s) => s.setTransferMission);
   const showSkyGrid = useUiStore((s) => s.showSkyGrid);
@@ -304,6 +313,13 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const enterSolarSystem = useUiStore((s) => s.enterSolarSystem);
   const exitSolarSystem = useUiStore((s) => s.exitSolarSystem);
   const focusZoomRequest = useUiStore((s) => s.focusZoomRequest);
+  const flyToRequest = useUiStore((s) => s.flyToRequest);
+  const flightMode = useUiStore((s) => s.flightMode);
+  const setFlightMode = useUiStore((s) => s.setFlightMode);
+  const cutawayMode = useUiStore((s) => s.cutawayMode);
+  const shareCameraPose = useUiStore((s) => s.shareCameraPose);
+  const setShareCameraPose = useUiStore((s) => s.setShareCameraPose);
+  const requestFlyTo = useUiStore((s) => s.requestFlyTo);
   const setActiveScale = useUiStore((s) => s.setActiveScale);
 
   const constellationQuery = useSatelliteConstellation(
@@ -325,12 +341,20 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const [earthTextureMode, setEarthTextureMode] = useState<'vector' | 'gibs'>('vector');
   const [webglOk, setWebglOk] = useState(() => hasWebGL2Support());
   const [isDragging, setIsDragging] = useState(false);
+  const [freeflySpeed, setFreeflySpeed] = useState(45);
+  const [horizonViewDeg, setHorizonViewDeg] = useState({ az: 180, el: 28 });
+  const [shareCopied, setShareCopied] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rendererRef = useRef<SpaceEngine3dRenderer | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
+  const keysPressedRef = useRef<Set<string>>(new Set());
+  const freeflySpeedRef = useRef(45);
+  freeflySpeedRef.current = freeflySpeed;
+  const horizonPoseRef = useRef({ az: 180, el: 28 });
+  const seamlessScaleAtRef = useRef(0);
 
   // Smooth 3D perspective camera (current interpolated state vs desired goal state)
   const cameraGoalRef = useRef<CameraState3d>(getDefaultCameraForScale(activeScale));
@@ -667,13 +691,13 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     cameraGoalRef.current = getDefaultCameraForScale(activeScale);
   }, [activeScale]);
 
-  // Camera lock onto tracked object smoothly in 3D
+  // Camera lock onto tracked object smoothly in 3D (orbit mode only so Free-Fly & Pan remain free)
   useEffect(() => {
-    if (!trackedObjectId) return;
+    if (!trackedObjectId || flightMode !== 'orbit') return;
     const node = nodesById.get(trackedObjectId);
     if (!node) return;
     cameraGoalRef.current.target = [...node.scenePos];
-  }, [trackedObjectId, nodesById]);
+  }, [trackedObjectId, nodesById, flightMode]);
 
   useEffect(() => {
     if (!focusZoomRequest || activeScale !== 'solar_system') return;
@@ -749,14 +773,14 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     if (graphicsPreset === 'cinematic') {
       pointBatches.push({
         additive: true,
-        points: SPECTRAL_STARFIELD_PTS.slice(0, 260).map((p) => ({
+        points: SPECTRAL_STARFIELD_PTS.slice(0, 650).map((p) => ({
           position: p.position,
-          sizePx: p.radiusPx * 1.4,
+          sizePx: Math.min(2.6, Math.max(1.0, p.radiusPx * 0.95)),
           color: [
             p.color[0],
             p.color[1],
             p.color[2],
-            Math.round(p.color[3] * 0.65),
+            Math.round(p.color[3] * 0.72),
           ] as [number, number, number, number],
         })),
       });
@@ -778,13 +802,15 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     }
 
     if (activeScale === 'earth_orbit') {
-      const grat = buildEarthGraticulePaths();
-      for (const g of grat) {
-        const pts3 = g.path.map(([lon, lat]) => geoToEarth3d(lon, lat, 40));
-        lines.push({
-          points: pts3,
-          color: g.isEquator ? [56, 189, 248, 36] : [56, 189, 248, 14],
-        });
+      if (showSkyGrid) {
+        const grat = buildEarthGraticulePaths();
+        for (const g of grat) {
+          const pts3 = g.path.map(([lon, lat]) => geoToEarth3d(lon, lat, 40));
+          lines.push({
+            points: pts3,
+            color: g.isEquator ? [56, 189, 248, 36] : [56, 189, 248, 14],
+          });
+        }
       }
       lines.push({
         points: auroraOval.northernRing.map(([lon, lat]) => geoToEarth3d(lon, lat, 120)),
@@ -979,6 +1005,43 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     activeCity,
   ]);
 
+  const horizonSky = useMemo(() => {
+    if (flightMode !== 'horizon' || activeScale !== 'earth_orbit') return null;
+    const latDeg = activeCity?.lat ?? 12.9716;
+    const lonDeg = activeCity?.lon ?? 77.5946;
+    const gmstRad = computeGmstRad(simTimeMs);
+    const surf = computeSurfaceObserverPose(latDeg, lonDeg, 0, 0);
+    const report = computeHorizonSkyBodies(latDeg, lonDeg, simTimeMs);
+    const compassDirs: Array<{ id: string; label: string; azDeg: number }> = [
+      { id: '__compass_n__', label: 'N', azDeg: 0 },
+      { id: '__compass_ne__', label: 'NE', azDeg: 45 },
+      { id: '__compass_e__', label: 'E', azDeg: 90 },
+      { id: '__compass_se__', label: 'SE', azDeg: 135 },
+      { id: '__compass_s__', label: 'S', azDeg: 180 },
+      { id: '__compass_sw__', label: 'SW', azDeg: 225 },
+      { id: '__compass_w__', label: 'W', azDeg: 270 },
+      { id: '__compass_nw__', label: 'NW', azDeg: 315 },
+    ];
+    const compassPoints = compassDirs.map((c) => {
+      const az = (c.azDeg * Math.PI) / 180;
+      const ca = Math.cos(az);
+      const sa = Math.sin(az);
+      const dx = surf.north[0] * ca + surf.east[0] * sa;
+      const dy = surf.north[1] * ca + surf.east[1] * sa;
+      const dz = surf.north[2] * ca + surf.east[2] * sa;
+      return {
+        id: c.id,
+        label: c.label,
+        scenePos: [
+          surf.eye[0] + dx * 165,
+          surf.eye[1] + dy * 165,
+          surf.eye[2] + dz * 165,
+        ] as Vec3,
+      };
+    });
+    return { gmstRad, surf, report, compassPoints };
+  }, [flightMode, activeScale, activeCity?.lat, activeCity?.lon, simTimeMs]);
+
   // Dynamic 3D scene spheres, lines, and point clouds
   const dynamicSceneData = useMemo(() => {
     const spheres: SceneSphere3d[] = [];
@@ -986,28 +1049,137 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     const dynamicPoints: ScenePointBatch3d[] = [];
 
     if (activeScale === 'earth_orbit') {
-      spheres.push({
-        id: '__earth_globe__',
-        position: [0, 0, 0],
-        radius: EARTH_3D_RADIUS,
-        color: [38, 128, 224],
-        kind: 0,
-        isGasGiant: false,
-        hasAtmosphere: true,
-        atmosphereColor: [72, 168, 255],
-        seed: 1.0,
-        // Keep Earth locked in geodetic Earth-Fixed frame so satellites, ground footprints,
-        // aurora ovals, eclipse umbra, and solar terminator align to true lat/lon.
-        spinSpeed: 0,
-        halo: {
-          radius: EARTH_3D_RADIUS * 1.24,
-          color: [72, 168, 255],
-          alpha: 0.22,
-          spikes: false,
-        },
-      });
+      if (horizonSky) {
+        const { surf, report } = horizonSky;
+        // Horizon compass circles (0° horizon, 30° & 60° altitude rings)
+        dynamicLines.push({
+          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 0, 165),
+          color: [56, 189, 248, 130],
+        });
+        dynamicLines.push({
+          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 30, 165),
+          color: [56, 189, 248, 42],
+        });
+        dynamicLines.push({
+          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 60, 165),
+          color: [56, 189, 248, 42],
+        });
 
-      if (activeCity) {
+        // Exact GMST-rotated constellation asterisms above local horizon
+        const starPoints: Array<{
+          position: Vec3;
+          sizePx: number;
+          color: [number, number, number, number];
+        }> = [];
+        for (const con of CONSTELLATION_DEFINITIONS) {
+          const dirs = con.stars.map((s) => equatorialToEcfUnit(s.raDeg, s.decDeg, simTimeMs));
+          const anyAbove = dirs.some(
+            (d) => d[0] * surf.up[0] + d[1] * surf.up[1] + d[2] * surf.up[2] > -0.15,
+          );
+          if (!anyAbove) continue;
+          const proj = dirs.map(
+            (d) =>
+              [
+                surf.eye[0] + d[0] * 195,
+                surf.eye[1] + d[1] * 195,
+                surf.eye[2] + d[2] * 195,
+              ] as Vec3,
+          );
+          for (const [idxA, idxB] of con.edges) {
+            const pA = proj[idxA];
+            const pB = proj[idxB];
+            if (pA && pB) {
+              dynamicLines.push({ points: [pA, pB], color: [125, 211, 252, 85] });
+            }
+          }
+          for (let i = 0; i < proj.length; i++) {
+            const pt = proj[i];
+            const mag = con.stars[i]?.mag ?? 2.5;
+            if (!pt) continue;
+            starPoints.push({
+              position: pt,
+              sizePx: Math.max(2.2, 5.2 - mag * 0.7),
+              color: [224, 242, 254, 235],
+            });
+          }
+        }
+        if (starPoints.length > 0) {
+          dynamicPoints.push({ additive: true, points: starPoints });
+        }
+
+        // True topocentric Sun, Moon (phased!), and bright Solar System planets on the sky dome
+        for (const b of report.bodies) {
+          if (b.altitudeDeg < -6) continue;
+          const worldObj = objectsById.get(b.id);
+          const pos: Vec3 = [
+            surf.eye[0] + b.ecfUnit[0] * 185,
+            surf.eye[1] + b.ecfUnit[1] * 185,
+            surf.eye[2] + b.ecfUnit[2] * 185,
+          ];
+          const rgb = worldObj ? hexToRgb(worldObj.colorHex) : ([248, 250, 252] as [number, number, number]);
+          const bodyRadius = b.id === 'sol' ? 4.4 : b.id === 'moon-luna' ? 4.0 : 1.75;
+          spheres.push({
+            id: b.id,
+            position: pos,
+            radius: bodyRadius,
+            color: rgb,
+            kind: b.isStar ? 2 : 1,
+            bodyStyle: worldObj ? resolveBodyStyle(worldObj) : b.id === 'moon-luna' ? 1 : 10,
+            albedoId: b.id,
+            isGasGiant: b.id === 'planet-jupiter' || b.id === 'planet-saturn',
+            hasAtmosphere: b.id !== 'moon-luna' && b.id !== 'planet-mercury' && !b.isStar,
+            atmosphereColor: rgb,
+            seed: seedFromId(b.id),
+            spinSpeed: 0,
+            halo: b.isStar
+              ? {
+                  radius: bodyRadius * 4.5,
+                  color: [255, 215, 130],
+                  alpha: 0.9,
+                  spikes: true,
+                  lensFlare: true,
+                }
+              : undefined,
+          });
+        }
+      } else {
+        const earthObj = objectsById.get('planet-earth');
+        const earthInterior =
+          cutawayMode && selectedObjectId === 'planet-earth' && earthObj
+            ? getBodyInteriorProfile(earthObj)
+            : null;
+        spheres.push({
+          id: '__earth_globe__',
+          position: [0, 0, 0],
+          radius: EARTH_3D_RADIUS,
+          color: [38, 128, 224],
+          kind: 0,
+          isGasGiant: false,
+          hasAtmosphere: true,
+          atmosphereColor: [72, 168, 255],
+          seed: 1.0,
+          // Keep Earth locked in geodetic Earth-Fixed frame so satellites, ground footprints,
+          // aurora ovals, eclipse umbra, and solar terminator align to true lat/lon.
+          spinSpeed: 0,
+          cutaway: earthInterior
+            ? {
+                layers: earthInterior.layers.map((l) => ({
+                  outerRadiusFrac: l.outerRadiusFrac,
+                  color: hexToRgb(l.colorHex),
+                })),
+              }
+            : undefined,
+          halo: {
+            radius: EARTH_3D_RADIUS * 1.24,
+            color: [72, 168, 255],
+            alpha: 0.22,
+            spikes: false,
+          },
+        });
+      }
+
+      // Hide observer marker while standing on surface so it never encloses the camera
+      if (activeCity && !horizonSky) {
         spheres.push({
           id: '__city_pin__',
           position: geoToEarth3d(activeCity.lon, activeCity.lat, 20),
@@ -1364,7 +1536,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                   outerRadius: radius3d * 4.2,
                   tiltXRad: 0.45 + (seedFromId(obj.id) % 0.85),
                   tiltYRad: (seedFromId(`${obj.id}-y`) % 0.7) - 0.35,
-                  color: rgb,
+                  color: [
+                    Math.round(rgb[0] * 0.74),
+                    Math.round(rgb[1] * 0.74),
+                    Math.round(rgb[2] * 0.74),
+                  ] as [number, number, number],
                   isAccretionDisk: false,
                   isGalaxyDisk: true,
                   isEllipticalGalaxy,
@@ -1376,10 +1552,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           ? undefined
           : isStar
             ? {
-                radius: radius3d * (obj.id === 'sol' ? 3.8 : 3.0),
+                radius: radius3d * (obj.id === 'sol' ? 4.4 : 3.2),
                 color: rgb,
-                alpha: obj.id === 'sol' ? 0.78 : 0.62,
+                alpha: obj.id === 'sol' ? 0.82 : 0.62,
                 spikes: obj.id === 'sol' || (obj.magnitude ?? 4) < 0.8 || radius3d >= 2.5,
+                lensFlare: obj.id === 'sol' || (obj.magnitude ?? 4) < 0.4,
               }
             : bh
               ? {
@@ -1391,9 +1568,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 }
               : isGalaxy
                 ? {
-                    radius: radius3d * 1.7,
+                    radius: radius3d * 1.55,
                     color: [255, 226, 178],
-                    alpha: 0.38,
+                    alpha: 0.22,
                     spikes: false,
                   }
                 : obj.category === 'deep_sky'
@@ -1426,6 +1603,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                           ? 0.11
                           : 0.02;
 
+      const interiorProfile = cutawayMode && isSel ? getBodyInteriorProfile(obj) : null;
+      const axialTiltRad = ((PLANETARY_AXIAL_TILT_DEG[obj.id] ?? 0) * Math.PI) / 180;
+
       spheres.push({
         id: obj.id,
         position: node.scenePos,
@@ -1433,15 +1613,51 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         color: rgb,
         kind,
         bodyStyle,
+        albedoId: obj.id,
+        axialTiltRad,
         isGasGiant,
         hasAtmosphere,
         atmosphereColor,
         seed: seedFromId(obj.id),
         spinSpeed,
+        cutaway: interiorProfile
+          ? {
+              layers: interiorProfile.layers.map((l) => ({
+                outerRadiusFrac: l.outerRadiusFrac,
+                color: hexToRgb(l.colorHex),
+              })),
+            }
+          : undefined,
         ring,
         halo,
       });
     }
+
+    const eclipseCasters =
+      activeScale === 'solar_system'
+        ? renderedNodes
+            .filter(
+              (n) =>
+                n.id === 'moon-luna' ||
+                n.id === 'moon-io' ||
+                n.id === 'moon-europa' ||
+                n.id === 'moon-ganymede',
+            )
+            .slice(0, 4)
+            .map((n) => ({
+              position: n.scenePos,
+              radius: get3dPlanetRadius(n.object, false) * 0.72,
+            }))
+        : [];
+
+    const skyExposure =
+      graphicsPreset !== 'cinematic'
+        ? 0.72
+        : activeScale === 'solar_system'
+          ? 0.84
+          : activeScale === 'earth_orbit'
+            ? 0.78
+            : 1.24;
 
     if (
       graphicsPreset === 'cinematic' &&
@@ -1468,6 +1684,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     const subsolar = computeSubsolarPoint(slowEpochBucket * 60_000);
     const sunPt3d = geoToEarth3d(subsolar.lonDeg, subsolar.latDeg, 0);
     const sLen = Math.hypot(sunPt3d[0], sunPt3d[1], sunPt3d[2]) || 1;
+    const defaultSunDir: Vec3 = [sunPt3d[0] / sLen, sunPt3d[1] / sLen, sunPt3d[2] / sLen];
 
     return {
       spheres,
@@ -1475,7 +1692,19 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       dynamicPoints,
       lightOrigin: [0, 0, 0] as Vec3,
       lightIsDirectional: activeScale === 'earth_orbit',
-      sunDirection: [sunPt3d[0] / sLen, sunPt3d[1] / sLen, sunPt3d[2] / sLen] as Vec3,
+      sunDirection: horizonSky ? horizonSky.report.solarEcfUnit : defaultSunDir,
+      eclipseCasters,
+      skyExposure,
+      skyRotationZRad: horizonSky ? horizonSky.gmstRad : 0,
+      nearPlane: horizonSky ? 0.1 : 0.25,
+      horizon: horizonSky
+        ? {
+            active: true,
+            zenith: horizonSky.surf.up,
+            solarAltitudeDeg: horizonSky.report.solarAltitudeDeg,
+            solarDir: horizonSky.report.solarEcfUnit,
+          }
+        : undefined,
       cinematic: graphicsPreset === 'cinematic',
     };
   }, [
@@ -1503,10 +1732,15 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     distanceMeasureTargetId,
     renderedNodes,
     graphicsPreset,
+    cutawayMode,
+    flightMode,
+    horizonSky,
   ]);
 
   const dynamicSceneRef = useRef(dynamicSceneData);
   dynamicSceneRef.current = dynamicSceneData;
+  const horizonSkyRef = useRef(horizonSky);
+  horizonSkyRef.current = horizonSky;
   const renderedNodesRef = useRef(renderedNodes);
   renderedNodesRef.current = renderedNodes;
   const sceneDirtyRef = useRef(true);
@@ -1523,6 +1757,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     inFocusedExoSystem,
     earthTextureMode,
     staticGeometry,
+    cutawayMode,
+    flightMode,
   ]);
   const lastLabelSigRef = useRef('');
   const labelMetaRef = useRef({
@@ -1533,6 +1769,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     objectsById,
     hudPortalEl,
     graphicsPreset,
+    flightMode,
+    activeCity,
   });
   labelMetaRef.current = {
     activeView,
@@ -1542,7 +1780,85 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     objectsById,
     hudPortalEl,
     graphicsPreset,
+    flightMode,
+    activeCity,
   };
+
+  // Hydrate camera pose from shared URL parameters when present
+  const hydratedPoseRef = useRef(false);
+  useEffect(() => {
+    if (hydratedPoseRef.current || !shareCameraPose) return;
+    hydratedPoseRef.current = true;
+    cameraGoalRef.current = { ...cameraGoalRef.current, ...shareCameraPose };
+    cameraCurrRef.current = { ...cameraCurrRef.current, ...shareCameraPose };
+    sceneDirtyRef.current = true;
+  }, [shareCameraPose]);
+
+  // SpaceEngine "Fly To" (G key / FLY TO button) close-up swoop
+  useEffect(() => {
+    if (!flyToRequest) return;
+    const node = nodesById.get(flyToRequest.id);
+    if (!node) return;
+    if (flightMode === 'horizon') {
+      setFlightMode('orbit');
+    }
+    const r = get3dPlanetRadius(node.object, true);
+    const hasRings =
+      node.object.id === 'planet-saturn' || node.object.id === 'planet-uranus';
+    const closeDist =
+      node.object.id === 'planet-earth' && activeScale === 'earth_orbit'
+        ? EARTH_3D_RADIUS * 1.95
+        : Math.max(5.5, r * (hasRings ? 5.2 : 3.8));
+    cameraGoalRef.current = {
+      ...cameraGoalRef.current,
+      target: [...node.scenePos],
+      pitchDeg: 18,
+      distance: closeDist,
+    };
+    sceneDirtyRef.current = true;
+  }, [flyToRequest, nodesById, activeScale, flightMode, setFlightMode]);
+
+  // SpaceEngine keyboard flight (WASD + Q/E free-fly + G Fly-To shortcut)
+  useEffect(() => {
+    if (activeView !== 'atlas') return undefined;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      const k = e.key.toLowerCase();
+      if (k === 'g' && selectedObjectId) {
+        requestFlyTo(selectedObjectId);
+        return;
+      }
+      if (k === 'w' || k === 'a' || k === 's' || k === 'd' || k === 'q' || k === 'e') {
+        keysPressedRef.current.add(k);
+        if (trackedObjectId) {
+          setTrackedObjectId(null);
+        }
+        if (flightMode === 'orbit') {
+          setFlightMode('freefly');
+        }
+        sceneDirtyRef.current = true;
+      }
+    };
+    const onKeyUp = (e: KeyboardEvent) => {
+      keysPressedRef.current.delete(e.key.toLowerCase());
+    };
+    window.addEventListener('keydown', onKeyDown);
+    window.addEventListener('keyup', onKeyUp);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      keysPressedRef.current.clear();
+    };
+  }, [
+    activeView,
+    selectedObjectId,
+    trackedObjectId,
+    flightMode,
+    setFlightMode,
+    setTrackedObjectId,
+    requestFlyTo,
+  ]);
 
   // Initialize WebGL2 True 3D SpaceEngine Renderer
   useEffect(() => {
@@ -1582,9 +1898,10 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         // Throttle background rendering when a fullscreen module hides the 3D canvas
         // or when the scene & camera are settled so UI interactions stay snappy.
         const isAtlas = meta.activeView === 'atlas';
+        const hasKeys = keysPressedRef.current.size > 0;
         const minIntervalMs = !isAtlas
           ? 250
-          : dragRef.current.active || cameraMoving
+          : dragRef.current.active || cameraMoving || hasKeys
             ? 20
             : sceneDirtyRef.current
               ? 0
@@ -1592,7 +1909,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
 
         if (
           lastRenderMs === 0 ||
-          (isAtlas && sceneDirtyRef.current) ||
+          (isAtlas && (sceneDirtyRef.current || hasKeys)) ||
           nowMs - lastRenderMs >= minIntervalMs
         ) {
           const prevRenderMs = lastRenderMs;
@@ -1610,8 +1927,46 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             canvas.height = backingH;
           }
 
-          // Wall-clock time-normalized camera flight interpolation so UI labels settle reliably
+          // Wall-clock time-normalized camera flight & WASD free-flight motion
           const dtSec = prevRenderMs > 0 ? Math.min(0.25, Math.max(0.016, (nowMs - prevRenderMs) / 1000)) : 0.016;
+          if (meta.flightMode === 'freefly' && hasKeys) {
+            const yaw = (curr.yawDeg * Math.PI) / 180;
+            const pitch = (curr.pitchDeg * Math.PI) / 180;
+            const fwd: Vec3 = [
+              -Math.cos(pitch) * Math.cos(yaw),
+              -Math.cos(pitch) * Math.sin(yaw),
+              -Math.sin(pitch),
+            ];
+            const right: Vec3 = [-Math.sin(yaw), Math.cos(yaw), 0];
+            const step = freeflySpeedRef.current * dtSec;
+            const keys = keysPressedRef.current;
+            let dx = 0;
+            let dy = 0;
+            let dz = 0;
+            if (keys.has('w')) {
+              dx += fwd[0] * step;
+              dy += fwd[1] * step;
+              dz += fwd[2] * step;
+            }
+            if (keys.has('s')) {
+              dx -= fwd[0] * step;
+              dy -= fwd[1] * step;
+              dz -= fwd[2] * step;
+            }
+            if (keys.has('d')) {
+              dx += right[0] * step;
+              dy += right[1] * step;
+            }
+            if (keys.has('a')) {
+              dx -= right[0] * step;
+              dy -= right[1] * step;
+            }
+            if (keys.has('e')) dz += step;
+            if (keys.has('q')) dz -= step;
+            curr.target = [curr.target[0] + dx, curr.target[1] + dy, curr.target[2] + dz];
+            goal.target = [...curr.target];
+          }
+
           const lerp = dragRef.current.active ? 0.55 : Math.min(1, 1 - Math.exp(-dtSec * 14));
           curr.target[0] += (goal.target[0] - curr.target[0]) * lerp;
           curr.target[1] += (goal.target[1] - curr.target[1]) * lerp;
@@ -1626,15 +1981,31 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           if (Math.abs(goal.pitchDeg - curr.pitchDeg) < 0.04) curr.pitchDeg = goal.pitchDeg;
           if (Math.abs(goal.distance - curr.distance) < 0.08) curr.distance = goal.distance;
 
-          const eye = computeOrbitCameraEye(curr.target, curr.yawDeg, curr.pitchDeg, curr.distance);
+          let eye: Vec3;
+          let lookTarget: Vec3;
+          let worldUp: Vec3 = [0, 0, 1];
+          if (meta.flightMode === 'horizon') {
+            const surf = computeSurfaceObserverPose(
+              meta.activeCity?.lat ?? 12.9716,
+              meta.activeCity?.lon ?? 77.5946,
+              horizonPoseRef.current.az,
+              horizonPoseRef.current.el,
+            );
+            eye = surf.eye;
+            lookTarget = surf.target;
+            worldUp = surf.up;
+          } else {
+            eye = computeOrbitCameraEye(curr.target, curr.yawDeg, curr.pitchDeg, curr.distance);
+            lookTarget = curr.target;
+          }
           const viewProj = renderer.render(
             w,
             h,
             dpr,
             eye,
-            curr.target,
+            lookTarget,
             (nowMs - startMs) / 1000,
-            dynamicSceneRef.current,
+            { ...dynamicSceneRef.current, worldUp },
           );
           latestViewProjRef.current = { viewProj, width: w, height: h };
 
@@ -1677,10 +2048,10 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               const maxX = portalRect
                 ? Math.min(w - 16, portalRect.right - rect.left - 20)
                 : w - 16;
-              const minY = portalRect ? Math.max(16, portalRect.top - rect.top + 18) : 16;
+              const minY = portalRect ? Math.max(94, portalRect.top - rect.top + 94) : 94;
               const maxY = portalRect
-                ? Math.min(h - 16, portalRect.bottom - rect.top - 18)
-                : h - 16;
+                ? Math.min(h - 54, portalRect.bottom - rect.top - 54)
+                : h - 54;
 
               // Prioritize selected target and major bodies first so screen-space decluttering
               // keeps primary stars/planets/systems legible and free of overlapping click targets.
@@ -1698,6 +2069,50 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
 
               const nextLabels: ProjectedLabelItem[] = [];
               let sig = '';
+              const activeHorizon = meta.flightMode === 'horizon' ? horizonSkyRef.current : null;
+              if (activeHorizon) {
+                for (const cp of activeHorizon.compassPoints) {
+                  const p = projectWorldToScreen(cp.scenePos, viewProj, w, h);
+                  if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
+                    continue;
+                  }
+                  const rx = Math.round(p.x);
+                  const ry = Math.round(p.y);
+                  nextLabels.push({
+                    id: cp.id,
+                    label: cp.label,
+                    x: rx,
+                    y: ry,
+                    selected: false,
+                    category: 'constellation',
+                  });
+                  sig += `${cp.id}:${rx}:${ry};`;
+                }
+                for (const b of activeHorizon.report.bodies) {
+                  if (b.altitudeDeg < -4) continue;
+                  const pos: Vec3 = [
+                    activeHorizon.surf.eye[0] + b.ecfUnit[0] * 185,
+                    activeHorizon.surf.eye[1] + b.ecfUnit[1] * 185,
+                    activeHorizon.surf.eye[2] + b.ecfUnit[2] * 185,
+                  ];
+                  const p = projectWorldToScreen(pos, viewProj, w, h);
+                  if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
+                    continue;
+                  }
+                  const rx = Math.round(p.x);
+                  const ry = Math.round(p.y);
+                  const selected = b.id === meta.selectedObjectId;
+                  nextLabels.push({
+                    id: b.id,
+                    label: `${b.name} ${Math.round(b.altitudeDeg)}°`,
+                    x: rx,
+                    y: ry,
+                    selected,
+                    category: b.isStar ? 'star' : 'planet',
+                  });
+                  sig += `${b.id}:${rx}:${ry}:${selected ? 1 : 0};`;
+                }
+              }
               for (const n of prioritized) {
                 const p = projectWorldToScreen(n.scenePos, viewProj, w, h);
                 if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
@@ -1824,8 +2239,20 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         dr.moved = true;
       }
 
+      if (flightMode === 'horizon') {
+        const nextAz = (horizonPoseRef.current.az - dx * 0.25 + 360) % 360;
+        const nextEl = Math.max(-10, Math.min(85, horizonPoseRef.current.el + dy * 0.22));
+        horizonPoseRef.current = { az: nextAz, el: nextEl };
+        setHorizonViewDeg({ az: Math.round(nextAz), el: Math.round(nextEl) });
+        sceneDirtyRef.current = true;
+        return;
+      }
+
       if (dr.button === 2 || dr.shiftKey) {
         // Free 3D pan along camera basis
+        if (trackedObjectId) {
+          setTrackedObjectId(null);
+        }
         const yawRad = (cameraGoalRef.current.yawDeg * Math.PI) / 180;
         const scale = cameraGoalRef.current.distance * 0.0018;
         const rightX = -Math.sin(yawRad);
@@ -1876,11 +2303,26 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   };
 
   const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    if (flightMode === 'freefly') {
+      const nextSpd = Math.max(2, Math.min(2000, freeflySpeedRef.current * Math.exp(-e.deltaY * 0.0012)));
+      setFreeflySpeed(Math.round(nextSpd * 10) / 10);
+      return;
+    }
     const factor = Math.exp(e.deltaY * 0.0011);
-    cameraGoalRef.current.distance = Math.max(
-      4,
-      Math.min(3400, cameraGoalRef.current.distance * factor),
-    );
+    const nextDist = Math.max(4, Math.min(3400, cameraGoalRef.current.distance * factor));
+    cameraGoalRef.current.distance = nextDist;
+
+    // Seamless SpaceEngine scale transitions when zooming far outward
+    const now = performance.now();
+    if (nextDist >= 2950 && now - seamlessScaleAtRef.current > 1200) {
+      if (activeScale === 'solar_system') {
+        seamlessScaleAtRef.current = now;
+        setActiveScale('interstellar');
+      } else if (activeScale === 'interstellar') {
+        seamlessScaleAtRef.current = now;
+        setActiveScale('extragalactic');
+      }
+    }
   };
 
   const viewportOverlays = (
@@ -2081,9 +2523,152 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             >
               {graphicsPreset === 'cinematic' ? 'GFX: SPACEENGINE' : 'GFX: RADAR'}
             </button>
+
+            <button
+              type="button"
+              data-testid="flight-mode-toggle"
+              onClick={() =>
+                setFlightMode(
+                  flightMode === 'orbit'
+                    ? 'freefly'
+                    : flightMode === 'freefly'
+                      ? 'horizon'
+                      : 'orbit',
+                )
+              }
+              className={`border px-1.5 py-0.5 transition ${
+                flightMode === 'freefly'
+                  ? 'border-emerald-400/60 bg-emerald-500/15 text-emerald-200'
+                  : flightMode === 'horizon'
+                    ? 'border-sky-400/60 bg-sky-500/15 text-sky-200'
+                    : 'border-slate-800 bg-black/70 text-slate-300 hover:text-white'
+              }`}
+            >
+              {flightMode === 'freefly'
+                ? 'MODE: FREE-FLY'
+                : flightMode === 'horizon'
+                  ? 'MODE: HORIZON'
+                  : 'MODE: ORBIT'}
+            </button>
+
+            {selectedObjectId && (
+              <button
+                type="button"
+                data-testid="fly-to-selected-btn"
+                onClick={() => requestFlyTo(selectedObjectId)}
+                className="border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-cyan-200 transition hover:bg-cyan-500/20"
+              >
+                FLY TO (G)
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="share-view-btn"
+              onClick={() => {
+                const pose = {
+                  yawDeg: cameraCurrRef.current.yawDeg,
+                  pitchDeg: cameraCurrRef.current.pitchDeg,
+                  distance: cameraCurrRef.current.distance,
+                };
+                setShareCameraPose(pose);
+                const fullUrl =
+                  typeof window !== 'undefined'
+                    ? buildShareUrl(window.location.origin + window.location.pathname, pose)
+                    : '';
+                if (typeof navigator !== 'undefined' && navigator.clipboard && fullUrl) {
+                  void navigator.clipboard.writeText(fullUrl).catch(() => undefined);
+                }
+                setShareCopied(true);
+                setTimeout(() => setShareCopied(false), 1800);
+              }}
+              className="border border-slate-800 bg-black/70 px-1.5 py-0.5 text-slate-300 transition hover:border-cyan-400/50 hover:text-white"
+            >
+              {shareCopied ? 'LINK COPIED' : 'SHARE'}
+            </button>
           </div>
         );
       })()}
+
+      {(flightMode === 'freefly' || flightMode === 'horizon') && (
+        <div
+          data-testid="flight-mode-hud"
+          className="telemetry-panel pointer-events-auto absolute bottom-12 left-3 z-20 flex items-center gap-3 border-cyan-500/40 px-2.5 py-1 font-mono text-[10px] text-cyan-100"
+        >
+          {flightMode === 'freefly' ? (
+            <>
+              <span className="font-semibold text-emerald-300">FREE-FLY COCKPIT</span>
+              <span className="text-slate-300 tabular-nums">
+                THRUST {freeflySpeed} u/s · WASD + Q/E · SCROLL THROTTLE · G FLY TO
+              </span>
+            </>
+          ) : (
+            <>
+              <span className="font-semibold text-sky-300">
+                SURFACE HORIZON ({activeCity?.label ?? 'Earth'})
+              </span>
+              <span className="text-slate-300 tabular-nums">
+                AZ {horizonViewDeg.az}° · EL {horizonViewDeg.el}° · SUN{' '}
+                {horizonSky ? `${horizonSky.report.solarAltitudeDeg.toFixed(1)}°` : '—'} · DRAG TO PAN SKY
+              </span>
+              <span className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => {
+                    clockStore.setTimeMs(clockStore.getSnapshot().timeMs + 12 * 3600_000);
+                    sceneDirtyRef.current = true;
+                  }}
+                  className="border border-amber-500/40 bg-black/70 px-1.5 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/20"
+                  title="Jump 12 hours to toggle Day / Night sky"
+                >
+                  {horizonSky && horizonSky.report.solarAltitudeDeg <= -6 ? 'DAY' : 'NIGHT'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    clockStore.resetToLive();
+                    sceneDirtyRef.current = true;
+                  }}
+                  className="border border-slate-600/60 bg-black/70 px-1 py-0.5 text-[9px] text-slate-300 hover:text-white"
+                  title="Reset time to live clock"
+                >
+                  NOW
+                </button>
+              </span>
+              <span className="flex items-center gap-1">
+                {(
+                  [
+                    ['N', 0],
+                    ['E', 90],
+                    ['S', 180],
+                    ['W', 270],
+                  ] as const
+                ).map(([dir, azDeg]) => (
+                  <button
+                    key={dir}
+                    type="button"
+                    onClick={() => {
+                      horizonPoseRef.current.az = azDeg;
+                      setHorizonViewDeg((p) => ({ ...p, az: azDeg }));
+                      sceneDirtyRef.current = true;
+                    }}
+                    className="border border-sky-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-sky-200 hover:bg-sky-500/20"
+                  >
+                    {dir}
+                  </button>
+                ))}
+              </span>
+            </>
+          )}
+          <button
+            type="button"
+            onClick={() => setFlightMode('orbit')}
+            className="border border-slate-700 bg-black/70 px-1.5 py-0.5 text-[9px] text-slate-300 hover:text-white"
+          >
+            EXIT
+          </button>
+        </div>
+      )}
 
       {/* Interactive 3D Distance & Light-Time Meter HUD */}
       {distanceMeasureMode &&
@@ -2384,6 +2969,25 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               key={lbl.id}
               type="button"
               onClick={() => {
+                if (lbl.id.startsWith('__compass_')) {
+                  const mapAz: Record<string, number> = {
+                    __compass_n__: 0,
+                    __compass_ne__: 45,
+                    __compass_e__: 90,
+                    __compass_se__: 135,
+                    __compass_s__: 180,
+                    __compass_sw__: 225,
+                    __compass_w__: 270,
+                    __compass_nw__: 315,
+                  };
+                  const az = mapAz[lbl.id];
+                  if (az !== undefined) {
+                    horizonPoseRef.current.az = az;
+                    setHorizonViewDeg((p) => ({ ...p, az }));
+                    sceneDirtyRef.current = true;
+                  }
+                  return;
+                }
                 if (distanceMeasureMode && selectedObjectId && lbl.id !== selectedObjectId) {
                   setDistanceMeasureTargetId(lbl.id);
                 } else {

@@ -27,6 +27,8 @@ import {
   computeCometVisibilityCurve,
   computeEclipticDomeArc,
   computeEquatorialDomeArc,
+  computeGmstRad,
+  computeHorizonSkyBodies,
   computeSatelliteDoppler,
   computeSatelliteSkyReport,
   computeSolarEclipseShadowInfo,
@@ -34,6 +36,7 @@ import {
   computeTargetAltitudeCurve,
   computeTwilightFlareWindows,
   estimateBortleLimitingMag,
+  equatorialToEcfUnit,
   getActiveMeteorShowers,
   getBrightPlanetsSkyStatus,
   getCityConstellationsStatus,
@@ -502,5 +505,15 @@ $$EOE
     const eqArc = computeEquatorialDomeArc(12.97, 77.59, now, 0, 36);
     expect(eclipticArc).toHaveLength(37);
     expect(eqArc).toHaveLength(37);
+
+    const gmst = computeGmstRad(now);
+    expect(gmst).toBeGreaterThanOrEqual(0);
+    expect(gmst).toBeLessThan(Math.PI * 2);
+    const ecfStar = equatorialToEcfUnit(101.287, -16.716, now);
+    expect(Math.hypot(ecfStar[0], ecfStar[1], ecfStar[2])).toBeCloseTo(1, 5);
+    const hor = computeHorizonSkyBodies(12.97, 77.59, now);
+    expect(hor.bodies.length).toBe(9);
+    expect(hor.bodies.some((b) => b.id === 'moon-luna')).toBe(true);
+    expect(hor.bodies.some((b) => b.id === 'planet-jupiter')).toBe(true);
   });
 });

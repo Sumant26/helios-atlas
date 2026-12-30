@@ -19,18 +19,20 @@ import { TopTelemetryBar } from '../src/features/TopTelemetryBar.js';
 import { clockStore } from '../src/state/clockStore.js';
 import { useCityStore } from '../src/state/cityStore.js';
 import { useUiStore } from '../src/state/uiStore.js';
-import { useUrlSync } from '../src/state/urlSync.js';
+import { buildShareUrl, useUrlSync } from '../src/state/urlSync.js';
 import { useWatchlistStore } from '../src/state/watchlistStore.js';
 import {
   buildRingMesh,
   buildSphereMesh,
   computeOrbitCameraEye,
+  computeSurfaceObserverPose,
   EARTH_3D_RADIUS,
   geoToEarth3d,
   invertMat4,
   lookAtMat4,
   multiplyMat4,
   perspectiveMat4,
+  PLANETARY_AXIAL_TILT_DEG,
   projectWorldToScreen,
 } from '../src/visualization/math3d.js';
 import {
@@ -591,5 +593,25 @@ describe('@helios/web UI components', () => {
     expect(prod[5]).toBeCloseTo(1, 3);
     expect(prod[10]).toBeCloseTo(1, 3);
     expect(prod[15]).toBeCloseTo(1, 3);
+
+    // Axial tilts, surface observer planetarium vectors, cutaway/flight mode & URL sharing
+    expect(PLANETARY_AXIAL_TILT_DEG['planet-uranus']).toBeCloseTo(97.77, 2);
+    const surf = computeSurfaceObserverPose(0, 0, 0, 45);
+    expect(surf.up[0]).toBeCloseTo(1, 4);
+    expect(Math.hypot(surf.eye[0], surf.eye[1], surf.eye[2])).toBeGreaterThan(EARTH_3D_RADIUS);
+
+    useUiStore.getState().setFlightMode('freefly');
+    expect(useUiStore.getState().flightMode).toBe('freefly');
+    useUiStore.getState().toggleCutawayMode();
+    expect(useUiStore.getState().cutawayMode).toBe(true);
+    const shareUrl = buildShareUrl('https://helios.local/', {
+      yawDeg: 25,
+      pitchDeg: 18,
+      distance: 120,
+    });
+    expect(shareUrl).toContain('mode=freefly');
+    expect(shareUrl).toContain('yaw=25.0');
+    useUiStore.getState().setFlightMode('orbit');
+    useUiStore.getState().setCutawayMode(false);
   });
 });

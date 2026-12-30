@@ -67,6 +67,9 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
   const openCompareWith = useUiStore((s) => s.openCompareWith);
   const setDossierTab = useUiStore((s) => s.setDossierTab);
   const requestFocusZoom = useUiStore((s) => s.requestFocusZoom);
+  const requestFlyTo = useUiStore((s) => s.requestFlyTo);
+  const cutawayMode = useUiStore((s) => s.cutawayMode);
+  const toggleCutawayMode = useUiStore((s) => s.toggleCutawayMode);
   const setActiveView = useUiStore((s) => s.setActiveView);
   const pinnedIds = useWatchlistStore((s) => s.pinnedIds);
   const togglePin = useWatchlistStore((s) => s.togglePin);
@@ -344,6 +347,14 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
             className="border border-slate-800 bg-slate-950 px-2 py-0.5 text-slate-400 transition hover:text-white"
           >
             COMPARE
+          </button>
+          <button
+            type="button"
+            data-testid="fly-to-object-btn"
+            onClick={() => requestFlyTo(obj.id)}
+            className="border border-cyan-500/40 bg-cyan-500/10 px-2 py-0.5 text-cyan-200 transition hover:bg-cyan-500/20"
+          >
+            FLY TO
           </button>
           {(obj.category === 'planet' || obj.category === 'moon' || obj.id === 'dwarf-pluto') && (
             <button
@@ -878,9 +889,23 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
                     <span className="font-semibold text-cyan-300 uppercase">
                       INTERIOR STRUCTURE CUTAWAY
                     </span>
-                    <span className="text-[9px] text-slate-400">
-                      R {interior.radiusKm.toLocaleString()} km • {interior.bulkDensityGcm3} g/cm³
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[9px] text-slate-400">
+                        R {interior.radiusKm.toLocaleString()} km • {interior.bulkDensityGcm3} g/cm³
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="toggle-3d-cutaway-btn"
+                        onClick={toggleCutawayMode}
+                        className={`border px-1.5 py-0.5 text-[9px] transition ${
+                          cutawayMode
+                            ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                            : 'border-cyan-500/40 bg-black/70 text-cyan-300 hover:bg-cyan-500/20'
+                        }`}
+                      >
+                        {cutawayMode ? '3D CUTAWAY: ON' : '3D CUTAWAY'}
+                      </button>
+                    </div>
                   </div>
                   <p className="mt-1 font-sans text-[10px] leading-snug text-slate-300">
                     {interior.summary}

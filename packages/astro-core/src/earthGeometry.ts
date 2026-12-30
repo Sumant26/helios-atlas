@@ -392,3 +392,96 @@ export const PLANETARY_SURFACE_LANDMARKS: Record<string, SurfaceLandmark[]> = {
     { name: 'North Polar Hexagon', agency: 'Feature', year: 1981, latDeg: 78.0, lonDeg: 0.0, notes: '30,000 km standing Rossby wave jet' },
   ],
 };
+
+/** Greenwich Mean Sidereal Time in radians at `timestampMs`. */
+export function computeGmstRad(timestampMs: number): number {
+  const gmstHours = Astronomy.SiderealTime(new Date(timestampMs));
+  return degToRad((gmstHours * 15) % 360);
+}
+
+/**
+ * Converts J2000/apparent Equatorial (RA deg, Dec deg) to an Earth-Fixed (ITRF/geodetic)
+ * 3D unit vector [x, y, z] aligned with geoToEarth3d (lon = raDeg - gmstDeg).
+ */
+export function equatorialToEcfUnit(
+  raDeg: number,
+  decDeg: number,
+  timestampMs: number,
+): [number, number, number] {
+  const gmstRad = computeGmstRad(timestampMs);
+  const lonRad = degToRad(raDeg) - gmstRad;
+  const latRad = degToRad(decDeg);
+  const cosLat = Math.cos(latRad);
+  return [cosLat * Math.cos(lonRad), cosLat * Math.sin(lonRad), Math.sin(latRad)];
+}
+
+export interface HorizonSkyBody {
+  id: string;
+  name: string;
+  isStar: boolean;
+  ecfUnit: [number, number, number];
+  azimuthDeg: number;
+  altitudeDeg: number;
+  magnitude: number;
+}
+
+const HORIZON_SKY_CATALOG: Array<{ id: string; name: string; body: Astronomy.Body; magFallback: number }> = [
+  { id: 'sol', name: 'Sun', body: Astronomy.Body.Sun, magFallback: -26.7 },
+  { id: 'moon-luna', name: 'Moon', body: Astronomy.Body.Moon, magFallback: -12.0 },
+  { id: 'planet-mercury', name: 'Mercury', body: Astronomy.Body.Mercury, magFallback: -0.4 },
+  { id: 'planet-venus', name: 'Venus', body: Astronomy.Body.Venus, magFallback: -4.1 },
+  { id: 'planet-mars', name: 'Mars', body: Astronomy.Body.Mars, magFallback: 0.4 },
+  { id: 'planet-jupiter', name: 'Jupiter', body: Astronomy.Body.Jupiter, magFallback: -2.2 },
+  { id: 'planet-saturn', name: 'Saturn', body: Astronomy.Body.Saturn, magFallback: 0.6 },
+  { id: 'planet-uranus', name: 'Uranus', body: Astronomy.Body.Uranus, magFallback: 5.7 },
+  { id: 'planet-neptune', name: 'Neptune', body: Astronomy.Body.Neptune, magFallback: 7.8 },
+];
+
+/**
+ * Computes real topocentric azimuth/altitude and Earth-Fixed 3D sky directions
+ * for the Sun, Moon, and bright planets seen from `(latDeg, lonDeg)` at `timestampMs`.
+ */
+export function computeHorizonSkyBodies(
+  latDeg: number,
+  lonDeg: number,
+  timestampMs: number,
+): {
+  solarAltitudeDeg: number;
+  solarEcfUnit: [number, number, number];
+  bodies: HorizonSkyBody[];
+} {
+  const date = new Date(timestampMs);
+  const observer = new Astronomy.Observer(latDeg, lonDeg, 50);
+  const bodies: HorizonSkyBody[] = [];
+  let solarAltitudeDeg = -45;
+  let solarEcfUnit: [number, number, number] = [1, 0, 0];
+
+  for (const item of HORIZON_SKY_CATALOG) {
+    const equ = Astronomy.Equator(item.body, date, observer, true, true);
+    const hor = Astronomy.Horizon(date, observer, equ.ra, equ.dec, 'normal');
+    const ecfUnit = equatorialToEcfUnit(equ.ra * 15, equ.dec, timestampMs);
+    let mag = item.magFallback;
+    if (item.body !== Astronomy.Body.Sun) {
+      try {
+        mag = Astronomy.Illumination(item.body, date).mag;
+      } catch {
+        mag = item.magFallback;
+      }
+    } else {
+      solarAltitudeDeg = hor.altitude;
+      solarEcfUnit = ecfUnit;
+    }
+
+    bodies.push({
+      id: item.id,
+      name: item.name,
+      isStar: item.body === Astronomy.Body.Sun,
+      ecfUnit,
+      azimuthDeg: Number(hor.azimuth.toFixed(1)),
+      altitudeDeg: Number(hor.altitude.toFixed(1)),
+      magnitude: Number(mag.toFixed(2)),
+    });
+  }
+
+  return { solarAltitudeDeg, solarEcfUnit, bodies };
+}
