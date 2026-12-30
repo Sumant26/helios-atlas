@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
-import type {
-  DeepSkyDomeTarget,
-  PlanetSkyStatus,
-  PolarConstellationProjection,
-  SkyArcSample,
-  UniverseScale,
+import React, { useMemo, useState } from 'react';
+import {
+  computeEclipticDomeArc,
+  computeEquatorialDomeArc,
+  type DeepSkyDomeTarget,
+  type PlanetSkyStatus,
+  type PolarConstellationProjection,
+  type SkyCoordinateDomeSample,
+  type SkyArcSample,
+  type UniverseScale,
 } from '@helios/astro-core';
 
 interface PolarSkyDomeProps {
@@ -13,7 +16,25 @@ interface PolarSkyDomeProps {
   deepSkyTargets?: DeepSkyDomeTarget[];
   selectedPassLabel?: string;
   selectedArc?: SkyArcSample[];
+  latDeg?: number;
+  lonDeg?: number;
+  timestampMs?: number;
   onSelectObject?: (objectId: string, scale?: UniverseScale) => void;
+}
+
+function buildHorizonArcPath(samples: SkyCoordinateDomeSample[]): string {
+  const segs: string[] = [];
+  let penDown = false;
+  for (const pt of samples) {
+    if (pt.altitudeDeg < 0) {
+      penDown = false;
+      continue;
+    }
+    const [x, y] = polarToSvg(pt.azimuthDeg, pt.altitudeDeg);
+    segs.push(`${penDown ? 'L' : 'M'} ${x.toFixed(1)} ${y.toFixed(1)}`);
+    penDown = true;
+  }
+  return segs.join(' ');
 }
 
 function polarToSvg(azimuthDeg: number, elevationDeg: number, radiusMax = 104): [number, number] {
@@ -29,10 +50,34 @@ export const PolarSkyDome: React.FC<PolarSkyDomeProps> = ({
   deepSkyTargets = [],
   selectedPassLabel,
   selectedArc = [],
+  latDeg = 12.97,
+  lonDeg = 77.59,
+  timestampMs,
   onSelectObject,
 }) => {
   const [showConstellations, setShowConstellations] = useState(true);
   const [showDeepSky, setShowDeepSky] = useState(true);
+  const [showEcliptic, setShowEcliptic] = useState(true);
+  const [showEquatorial, setShowEquatorial] = useState(false);
+  const [brightStarsOnly, setBrightStarsOnly] = useState(false);
+  const [defaultTs] = useState(() => Date.now());
+  const activeTs = timestampMs ?? defaultTs;
+  const hourBucketTs = Math.floor(activeTs / 300_000) * 300_000;
+
+  const eclipticPath = useMemo(
+    () =>
+      showEcliptic
+        ? buildHorizonArcPath(computeEclipticDomeArc(latDeg, lonDeg, hourBucketTs, 72))
+        : '',
+    [showEcliptic, latDeg, lonDeg, hourBucketTs],
+  );
+  const equatorialPath = useMemo(
+    () =>
+      showEquatorial
+        ? buildHorizonArcPath(computeEquatorialDomeArc(latDeg, lonDeg, hourBucketTs, 0, 72))
+        : '',
+    [showEquatorial, latDeg, lonDeg, hourBucketTs],
+  );
 
   const arcPath =
     selectedArc.length > 1
@@ -79,6 +124,45 @@ export const PolarSkyDome: React.FC<PolarSkyDomeProps> = ({
         </div>
       </div>
 
+      <div
+        data-testid="dome-grid-controls"
+        className="mb-2 flex flex-wrap items-center gap-1 font-mono text-[9px]"
+      >
+        <button
+          type="button"
+          onClick={() => setShowEcliptic((v) => !v)}
+          className={`border px-1.5 py-0.5 transition ${
+            showEcliptic
+              ? 'border-amber-400/50 bg-amber-500/15 text-amber-300'
+              : 'border-slate-800 bg-black text-slate-500'
+          }`}
+        >
+          ECLIPTIC
+        </button>
+        <button
+          type="button"
+          onClick={() => setShowEquatorial((v) => !v)}
+          className={`border px-1.5 py-0.5 transition ${
+            showEquatorial
+              ? 'border-sky-400/50 bg-sky-500/15 text-sky-300'
+              : 'border-slate-800 bg-black text-slate-500'
+          }`}
+        >
+          EQUATOR
+        </button>
+        <button
+          type="button"
+          onClick={() => setBrightStarsOnly((v) => !v)}
+          className={`border px-1.5 py-0.5 transition ${
+            brightStarsOnly
+              ? 'border-emerald-400/50 bg-emerald-500/15 text-emerald-300'
+              : 'border-slate-800 bg-black text-slate-500'
+          }`}
+        >
+          {brightStarsOnly ? 'STARS MAG ≤ 2.5' : 'ALL STARS'}
+        </button>
+      </div>
+
       <svg viewBox="0 0 260 260" className="mx-auto h-60 w-60" aria-label="Polar Sky Dome Radar">
         <circle cx="130" cy="130" r="104" fill="#03050a" stroke="#1e293b" strokeWidth="1" />
         <circle cx="130" cy="130" r="69.3" fill="none" stroke="#1e293b" strokeDasharray="2 3" />
@@ -86,6 +170,30 @@ export const PolarSkyDome: React.FC<PolarSkyDomeProps> = ({
 
         <line x1="26" y1="130" x2="234" y2="130" stroke="#1e293b" strokeWidth="1" />
         <line x1="130" y1="26" x2="130" y2="234" stroke="#1e293b" strokeWidth="1" />
+
+        {/* Celestial Ecliptic & Equator Coordinate Arcs */}
+        {eclipticPath && (
+          <path
+            data-testid="dome-ecliptic-arc"
+            d={eclipticPath}
+            fill="none"
+            stroke="#fbbf24"
+            strokeOpacity="0.55"
+            strokeWidth="1.2"
+            strokeDasharray="4 2"
+          />
+        )}
+        {equatorialPath && (
+          <path
+            data-testid="dome-equatorial-arc"
+            d={equatorialPath}
+            fill="none"
+            stroke="#38bdf8"
+            strokeOpacity="0.48"
+            strokeWidth="1.1"
+            strokeDasharray="2 3"
+          />
+        )}
 
         {/* Cardinal Labels */}
         <text x="130" y="18" textAnchor="middle" fill="#38bdf8" fontSize="10" fontFamily="monospace">
@@ -143,7 +251,9 @@ export const PolarSkyDome: React.FC<PolarSkyDomeProps> = ({
                     />
                   );
                 })}
-                {visiblePts.map((st) => (
+                {visiblePts
+                  .filter((st) => !brightStarsOnly || st.mag <= 2.5)
+                  .map((st) => (
                   <circle
                     key={`${con.id}-${st.name}`}
                     cx={st.xy[0]}

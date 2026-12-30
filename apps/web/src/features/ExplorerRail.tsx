@@ -84,7 +84,7 @@ export const ExplorerRail: React.FC<ExplorerRailProps> = ({ objects, dsn, weathe
   return (
     <aside
       aria-label="Space catalog explorer"
-      className="z-20 flex h-full w-72 shrink-0 flex-col border-r border-slate-800/90 bg-[#060a11] max-md:fixed max-md:top-13 max-md:bottom-14 max-md:left-0"
+      className="se-hud-panel pointer-events-auto z-20 flex h-full w-72 shrink-0 flex-col overflow-hidden md:my-2.5 md:ml-2.5 md:h-[calc(100%-1.25rem)] max-md:fixed max-md:top-13 max-md:bottom-14 max-md:left-0"
     >
       {/* Flat Tab Strip */}
       <div className="flex border-b border-slate-800/90 font-mono text-[10px] tracking-wider uppercase">

@@ -1,4 +1,4 @@
-import React, { Suspense, lazy } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import {
   useAllSpaceObjects,
@@ -40,6 +40,7 @@ export const ObservatoryShell: React.FC = () => {
   useUrlSync();
   const activeView = useUiStore((s) => s.activeView);
   const selectedObjectId = useUiStore((s) => s.selectedObjectId);
+  const [hudPortalEl, setHudPortalEl] = useState<HTMLDivElement | null>(null);
 
   const objectsQuery = useAllSpaceObjects();
   const dsnQuery = useDsnSnapshot();
@@ -54,15 +55,35 @@ export const ObservatoryShell: React.FC = () => {
   const objects = objectsQuery.data?.items ?? [];
 
   return (
-    <div className="flex h-screen w-screen flex-col overflow-hidden bg-black text-slate-100">
-      <TopTelemetryBar
-        dsnLinkCount={dsnQuery.data?.links.length ?? 0}
-        totalCatalogObjects={objectsQuery.data?.total ?? objects.length}
-        nextIssPassIso={skyQuery.data?.issPasses[0]?.aosIso ?? null}
-        activeCityLabel={activeCity?.label}
-      />
+    <div className="relative flex h-screen w-screen flex-col overflow-hidden bg-[#010308] text-slate-100">
+      {activeView === 'atlas' && (
+        <div className="absolute inset-0 z-0">
+          <Suspense fallback={<PanelLoader />}>
+            <SpaceViewport
+              objects={objects}
+              selectedTrajectory={trajectoryQuery.data?.points}
+              weather={weatherQuery.data?.items ?? []}
+              telescopePointings={pointingQuery.data?.items ?? []}
+              hudPortalEl={hudPortalEl}
+            />
+          </Suspense>
+        </div>
+      )}
 
-      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+      <div className="relative z-20 shrink-0">
+        <TopTelemetryBar
+          dsnLinkCount={dsnQuery.data?.links.length ?? 0}
+          totalCatalogObjects={objectsQuery.data?.total ?? objects.length}
+          nextIssPassIso={skyQuery.data?.issPasses[0]?.aosIso ?? null}
+          activeCityLabel={activeCity?.label}
+        />
+      </div>
+
+      <main
+        className={`relative z-10 flex min-h-0 flex-1 overflow-hidden ${
+          activeView === 'atlas' ? 'pointer-events-none' : ''
+        }`}
+      >
         {activeView === 'atlas' && (
           <>
             <ExplorerRail
@@ -71,15 +92,10 @@ export const ObservatoryShell: React.FC = () => {
               weather={weatherQuery.data?.items ?? []}
             />
 
-            <div className="relative min-w-0 flex-1">
-              <Suspense fallback={<PanelLoader />}>
-                <SpaceViewport
-                  objects={objects}
-                  selectedTrajectory={trajectoryQuery.data?.points}
-                  weather={weatherQuery.data?.items ?? []}
-                  telescopePointings={pointingQuery.data?.items ?? []}
-                />
-              </Suspense>
+            <div
+              ref={setHudPortalEl}
+              className="pointer-events-none relative min-w-0 flex-1"
+            >
               <CosmicTourOverlay />
             </div>
 
@@ -96,7 +112,11 @@ export const ObservatoryShell: React.FC = () => {
         </Suspense>
       </main>
 
-      {(activeView === 'atlas' || activeView === 'compare') && <TimeScrubberBar />}
+      {(activeView === 'atlas' || activeView === 'compare') && (
+        <div className="relative z-20 shrink-0">
+          <TimeScrubberBar />
+        </div>
+      )}
       <CommandSearchModal objects={objects} />
       <Suspense fallback={null}>
         <PipelineHealthModal />

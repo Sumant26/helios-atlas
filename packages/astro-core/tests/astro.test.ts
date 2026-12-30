@@ -25,6 +25,8 @@ import {
   computePolarConstellationsDome,
   computePolarisHourAngleClock,
   computeCometVisibilityCurve,
+  computeEclipticDomeArc,
+  computeEquatorialDomeArc,
   computeSatelliteDoppler,
   computeSatelliteSkyReport,
   computeSolarEclipseShadowInfo,
@@ -41,7 +43,9 @@ import {
   julianDateToMs,
   msToJulianDate,
   parseHorizonsVectors,
+  PLANETARY_INTERIOR_STRUCTURES,
   PLANETARY_SURFACE_LANDMARKS,
+  getBodyInteriorProfile,
   propagateKeplerianAu,
   propagateTleAt,
   queryTonightSkyPlanner,
@@ -487,5 +491,16 @@ $$EOE
     expect(porkchop?.bestCell.deltaVKmS).toBe(porkchop?.minDeltaVKmS);
     expect(porkchop?.bestCell.deltaVKmS).toBeGreaterThan(3);
     expect(porkchop?.bestCell.c3Km2S2).toBeGreaterThan(0);
+
+    expect(PLANETARY_INTERIOR_STRUCTURES['planet-earth']?.layers).toHaveLength(5);
+    expect(PLANETARY_INTERIOR_STRUCTURES.sol?.layers).toHaveLength(4);
+    const trappistE = byId.get('exo-trappist-1e');
+    if (!trappistE) throw new Error('Missing TRAPPIST-1 e');
+    expect(getBodyInteriorProfile(trappistE)?.layers.length).toBeGreaterThanOrEqual(2);
+
+    const eclipticArc = computeEclipticDomeArc(12.97, 77.59, now, 36);
+    const eqArc = computeEquatorialDomeArc(12.97, 77.59, now, 0, 36);
+    expect(eclipticArc).toHaveLength(37);
+    expect(eqArc).toHaveLength(37);
   });
 });

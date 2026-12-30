@@ -727,6 +727,8 @@ export const SkyPassPanel: React.FC<SkyPassPanelProps> = ({ objects = BASELINE_S
               planets={sky.data?.planets ?? []}
               constellations={sky.data?.polarConstellations ?? []}
               deepSkyTargets={sky.data?.deepSkyTargets ?? []}
+              latDeg={activeCity?.lat ?? 12.97}
+              lonDeg={activeCity?.lon ?? 77.59}
               selectedPassLabel={
                 activePass
                   ? `${activePass.satelliteName} (${activePass.maxElevationDeg}° max)`

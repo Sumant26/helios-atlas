@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import DeckGL from '@deck.gl/react';
 import { _GlobeView as GlobeView, OrbitView, type Layer } from '@deck.gl/core';
 import {
@@ -13,6 +14,7 @@ import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import landTopoJson from 'world-atlas/land-110m.json';
 import {
+  AU_IN_KM,
   CONSTELLATION_DEFINITIONS,
   CONSTELLATION_PAIRS,
   buildCloseFlybyEncounterPath,
@@ -20,10 +22,12 @@ import {
   buildGalacticPlanePoints,
   buildSatelliteFootprintCircle,
   buildTerminatorPolygon,
+  compareSpaceObjects,
   computeAuroraOvalRings,
   computeHohmannTransfer,
   computeSolarEclipseShadowInfo,
   equatorialToCartesian,
+  formatLightTimeFromKm,
   interpolateFlybyPositionLd,
   isSatelliteSunlitAt,
   propagateKeplerianAu,
@@ -54,14 +58,30 @@ import {
   splitTrajectoryPastFuture,
   type RenderedNode,
 } from './sceneMath.js';
+import {
+  buildDeepSkyVolumetricClouds,
+  buildExtragalacticJetPaths,
+  buildGalacticNebulaBand,
+  buildMilkyWayDustSpine,
+  buildSpectralStarfield,
+  buildStellarCoronaAndSpikes,
+  type CloudParticlePoint,
+  type DiffractionSpikeSegment,
+  type SpectralStarPoint,
+} from './spaceEngineLayers.js';
 
-const MAIN_ASTEROID_BELT_PTS = buildSolarBeltPoints(2.15, 3.25, 340, 11);
-const KUIPER_BELT_PTS = buildSolarBeltPoints(30.5, 48.0, 380, 29);
+const MAIN_ASTEROID_BELT_PTS = buildSolarBeltPoints(2.15, 3.25, 340, 11, 'schematic');
+const MAIN_ASTEROID_BELT_PTS_LINEAR = buildSolarBeltPoints(2.15, 3.25, 340, 11, 'true_proportions');
+const KUIPER_BELT_PTS = buildSolarBeltPoints(30.5, 48.0, 380, 29, 'schematic');
+const KUIPER_BELT_PTS_LINEAR = buildSolarBeltPoints(30.5, 48.0, 380, 29, 'true_proportions');
 const HELIOPAUSE_RING = buildCirclePath(Math.pow(121, 0.68) * 110, 128);
+const HELIOPAUSE_RING_LINEAR = buildCirclePath(121 * 42, 128);
 const LOCAL_GROUP_RING = buildCirclePath(Math.log10(1 + 1.5) * 90, 96);
 const VIRGO_SUPERCLUSTER_RING = buildCirclePath(Math.log10(1 + 16.5) * 90, 96);
-const SATURN_INNER_RING = buildCirclePath(3.6, 48);
-const SATURN_OUTER_RING = buildCirclePath(5.4, 48);
+const SATURN_C_RING = buildCirclePath(3.2, 48);
+const SATURN_INNER_RING = buildCirclePath(3.9, 56);
+const SATURN_B_RING = buildCirclePath(4.7, 56);
+const SATURN_OUTER_RING = buildCirclePath(5.6, 64);
 const URANUS_RING = buildCirclePath(3.1, 40);
 
 function mapExoAuToScene(xAu: number, yAu: number, zAu: number): [number, number, number] {
@@ -71,36 +91,16 @@ function mapExoAuToScene(xAu: number, yAu: number, zAu: number): [number, number
   const s = mappedR / r;
   return [xAu * s, yAu * s, zAu * s];
 }
-const DEEP_STARFIELD_PTS: Array<{ position: [number, number, number]; alpha: number }> = (() => {
-  const pts: Array<{ position: [number, number, number]; alpha: number }> = [];
-  let s = 424242;
-  const rnd = () => {
-    s = (s * 9301 + 49297) % 233280;
-    return s / 233280;
-  };
-  for (let i = 0; i < 320; i++) {
-    const u = rnd();
-    const v = rnd();
-    const theta = u * 2 * Math.PI;
-    const phi = Math.acos(2 * v - 1);
-    const r = 240 + rnd() * 140;
-    pts.push({
-      position: [
-        r * Math.sin(phi) * Math.cos(theta),
-        r * Math.sin(phi) * Math.sin(theta),
-        r * Math.cos(phi),
-      ],
-      alpha: 45 + Math.round(rnd() * 95),
-    });
-  }
-  return pts;
-})();
+const SPECTRAL_STARFIELD_PTS = buildSpectralStarfield(650);
+const GALACTIC_NEBULA_BAND_PTS = buildGalacticNebulaBand(140);
+const MILKY_WAY_SPINE_PTS = buildMilkyWayDustSpine();
 
 interface SpaceViewportProps {
   objects: SpaceObject[];
   selectedTrajectory?: TrajectoryPoint[];
   weather?: SpaceWeatherEvent[];
   telescopePointings?: TelescopePointing[];
+  hudPortalEl?: HTMLElement | null;
 }
 
 const WORLD_LAND_GEOJSON = (() => {
@@ -149,6 +149,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   selectedTrajectory,
   weather = [],
   telescopePointings = [],
+  hudPortalEl,
 }) => {
   const activeScale = useUiStore((s) => s.activeScale);
   const selectedObjectId = useUiStore((s) => s.selectedObjectId);
@@ -161,6 +162,14 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const setTransferMission = useUiStore((s) => s.setTransferMission);
   const showSkyGrid = useUiStore((s) => s.showSkyGrid);
   const toggleSkyGrid = useUiStore((s) => s.toggleSkyGrid);
+  const solarScaleMode = useUiStore((s) => s.solarScaleMode);
+  const setSolarScaleMode = useUiStore((s) => s.setSolarScaleMode);
+  const graphicsPreset = useUiStore((s) => s.graphicsPreset);
+  const setGraphicsPreset = useUiStore((s) => s.setGraphicsPreset);
+  const distanceMeasureMode = useUiStore((s) => s.distanceMeasureMode);
+  const setDistanceMeasureMode = useUiStore((s) => s.setDistanceMeasureMode);
+  const distanceMeasureTargetId = useUiStore((s) => s.distanceMeasureTargetId);
+  const setDistanceMeasureTargetId = useUiStore((s) => s.setDistanceMeasureTargetId);
   const flybyEncounter = useUiStore((s) => s.flybyEncounter);
   const setFlybyEncounter = useUiStore((s) => s.setFlybyEncounter);
   const activeConstellation = useUiStore((s) => s.activeConstellation);
@@ -415,6 +424,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         liveMap,
         traj,
         objectsById,
+        solarScaleMode,
       );
       if (!pos) continue;
 
@@ -451,7 +461,20 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       });
     }
     return nodes;
-  }, [visibleObjects, selectedObjectId, selectedTrajectory, simTimeMs, activeScale, liveMap, objectsById]);
+  }, [
+    visibleObjects,
+    selectedObjectId,
+    selectedTrajectory,
+    simTimeMs,
+    activeScale,
+    liveMap,
+    objectsById,
+    inFocusedExoSystem,
+    focusedHostObj,
+    focusedSystemPlanets,
+    categoryFilter,
+    solarScaleMode,
+  ]);
 
   const nodesById = useMemo(
     () => new Map(renderedNodes.map((n) => [n.id, n])),
@@ -496,14 +519,14 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       ? propagateKeplerianAu(earthObj.kepler, Date.parse(flybyEncounter.approachIso) || simTimeMs)
       : null;
     const ePos: [number, number, number] = eState
-      ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu)
+      ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode)
       : [110, 0, 0];
     setOrbitViewState((prev) => ({
       ...prev,
       target: ePos,
       zoom: 2.3,
     }));
-  }, [flybyEncounter, activeScale, objects, simTimeMs]);
+  }, [flybyEncounter, activeScale, objects, simTimeMs, solarScaleMode]);
 
   useEffect(() => {
     if (!focusZoomRequest || activeScale !== 'solar_system') return;
@@ -559,7 +582,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     return visibleObjects.flatMap((o) => {
       if (!o.kepler || o.category === 'moon') return [];
       const pts = sampleKeplerOrbitAu(o.kepler, anchorMs, 72).map((p) =>
-        mapSolarAuToScene(p.x, p.y, p.z),
+        mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
       );
       return [
         {
@@ -574,7 +597,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         },
       ];
     });
-  }, [visibleObjects, showOrbits, activeScale]);
+  }, [visibleObjects, showOrbits, activeScale, solarScaleMode]);
 
   // 1. STATIC / SLOW-CHANGING LAYERS (never rebuilt on animation ticks)
   const staticBackgroundLayers = useMemo<Layer[]>(() => {
@@ -723,7 +746,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     const rings =
       activeScale === 'solar_system'
         ? [1, 5.2, 10, 30, 100].map((au) => ({
-            path: buildCirclePath(Math.pow(au, 0.68) * 110),
+            path: buildCirclePath(
+              solarScaleMode === 'true_proportions' ? au * 42 : Math.pow(au, 0.68) * 110,
+            ),
           }))
         : activeScale === 'interstellar'
           ? [5, 25, 100, 1000].map((pc) => ({
@@ -745,12 +770,20 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     );
 
     if (activeScale === 'solar_system') {
+      const asteroidPts =
+        solarScaleMode === 'true_proportions'
+          ? MAIN_ASTEROID_BELT_PTS_LINEAR
+          : MAIN_ASTEROID_BELT_PTS;
+      const kuiperPts =
+        solarScaleMode === 'true_proportions' ? KUIPER_BELT_PTS_LINEAR : KUIPER_BELT_PTS;
+      const heliopauseRing =
+        solarScaleMode === 'true_proportions' ? HELIOPAUSE_RING_LINEAR : HELIOPAUSE_RING;
       result.push(
         new ScatterplotLayer({
           id: 'solar-asteroid-kuiper-belts',
           data: [
-            ...MAIN_ASTEROID_BELT_PTS.map((position) => ({ position, color: [148, 163, 184, 70] })),
-            ...KUIPER_BELT_PTS.map((position) => ({ position, color: [125, 211, 252, 52] })),
+            ...asteroidPts.map((position) => ({ position, color: [148, 163, 184, 70] })),
+            ...kuiperPts.map((position) => ({ position, color: [125, 211, 252, 52] })),
           ],
           radiusUnits: 'pixels',
           getPosition: (d: { position: [number, number, number] }) => d.position,
@@ -762,7 +795,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       result.push(
         new PathLayer({
           id: 'solar-heliopause-boundary',
-          data: [{ path: HELIOPAUSE_RING }],
+          data: [{ path: heliopauseRing }],
           getPath: (d: { path: Array<[number, number, number]> }) => d.path,
           getColor: [167, 139, 250, 95],
           getWidth: 1.4,
@@ -771,18 +804,34 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       );
     }
 
-    if (activeScale === 'interstellar' || activeScale === 'extragalactic') {
-      result.push(
-        new ScatterplotLayer({
-          id: 'deep-background-starfield',
-          data: DEEP_STARFIELD_PTS,
-          radiusUnits: 'pixels',
-          getPosition: (d: { position: [number, number, number] }) => d.position,
-          getRadius: 1.1,
-          getFillColor: (d: { alpha: number }) => [226, 232, 240, d.alpha],
-          stroked: false,
-        }),
-      );
+    if (activeScale === 'solar_system' || activeScale === 'interstellar' || activeScale === 'extragalactic') {
+      if (graphicsPreset === 'cinematic') {
+        result.push(
+          new ScatterplotLayer({
+            id: 'spaceengine-spectral-starfield',
+            data: SPECTRAL_STARFIELD_PTS,
+            radiusUnits: 'pixels',
+            getPosition: (d: SpectralStarPoint) => d.position,
+            getRadius: (d: SpectralStarPoint) => d.radiusPx,
+            getFillColor: (d: SpectralStarPoint) => d.color,
+            stroked: false,
+          }),
+        );
+        result.push(
+          new ScatterplotLayer({
+            id: 'spaceengine-galactic-nebula-band',
+            data:
+              activeScale === 'interstellar'
+                ? [...GALACTIC_NEBULA_BAND_PTS, ...MILKY_WAY_SPINE_PTS]
+                : GALACTIC_NEBULA_BAND_PTS,
+            radiusUnits: 'pixels',
+            getPosition: (d: CloudParticlePoint) => d.position,
+            getRadius: (d: CloudParticlePoint) => d.radiusPx,
+            getFillColor: (d: CloudParticlePoint) => d.color,
+            stroked: false,
+          }),
+        );
+      }
     }
 
     if (activeScale === 'extragalactic') {
@@ -974,6 +1023,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     showSkyGrid,
     activeCity,
     earthTextureMode,
+    solarScaleMode,
+    graphicsPreset,
   ]);
 
   // Satellite motion trails colored Gold when Sunlit vs Slate inside Earth's Shadow
@@ -1178,16 +1229,26 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const saturnNode = nodesById.get('planet-saturn');
       if (saturnNode) {
         const [sx, sy, sz] = saturnNode.scenePos;
+        const ringBand = (ring: Array<[number, number, number]>) =>
+          ring.map(([dx, dy, dz]) => [sx + dx, sy + dy * 0.88, sz + dz + dx * 0.25] as [number, number, number]);
         result.push(
           new PathLayer({
             id: 'saturn-rings',
-            data: [
-              { path: SATURN_INNER_RING.map(([dx, dy, dz]) => [sx + dx, sy + dy * 0.88, sz + dz + dx * 0.25]) },
-              { path: SATURN_OUTER_RING.map(([dx, dy, dz]) => [sx + dx, sy + dy * 0.88, sz + dz + dx * 0.25]) },
-            ],
+            data:
+              graphicsPreset === 'cinematic'
+                ? [
+                    { path: ringBand(SATURN_C_RING), color: [180, 165, 135, 85], width: 1.8 },
+                    { path: ringBand(SATURN_INNER_RING), color: [253, 224, 71, 155], width: 2.2 },
+                    { path: ringBand(SATURN_B_RING), color: [254, 240, 138, 175], width: 2.6 },
+                    { path: ringBand(SATURN_OUTER_RING), color: [226, 200, 150, 120], width: 1.7 },
+                  ]
+                : [
+                    { path: ringBand(SATURN_INNER_RING), color: [253, 224, 71, 130], width: 1.4 },
+                    { path: ringBand(SATURN_OUTER_RING), color: [253, 224, 71, 130], width: 1.4 },
+                  ],
             getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [253, 224, 71, 130],
-            getWidth: 1.4,
+            getColor: (d: { color: [number, number, number, number] }) => d.color,
+            getWidth: (d: { width: number }) => d.width,
             widthUnits: 'pixels',
           }),
         );
@@ -1255,13 +1316,20 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const selectedObj = objectsById.get(selectedObjectId);
       const moonParentScene =
         selectedObj?.category === 'moon' && selectedObj.parentId
-          ? resolveParentScenePosition(selectedObj.parentId, simTimeMs, liveMap, objectsById)
+          ? resolveParentScenePosition(
+              selectedObj.parentId,
+              simTimeMs,
+              liveMap,
+              objectsById,
+              solarScaleMode,
+            )
           : null;
       const { past, future } = splitTrajectoryPastFuture(
         selectedTrajectory,
         simTimeMs,
         activeScale as UniverseScale,
         moonParentScene,
+        solarScaleMode,
       );
 
       if (past.length > 1) {
@@ -1300,11 +1368,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const earthLive = liveMap.get('planet-earth');
       const earthObj = objectsById.get('planet-earth');
       const ePos = earthLive
-        ? mapSolarAuToScene(earthLive.x, earthLive.y, earthLive.z)
+        ? mapSolarAuToScene(earthLive.x, earthLive.y, earthLive.z, solarScaleMode)
         : earthObj?.kepler
           ? (() => {
               const eState = propagateKeplerianAu(earthObj.kepler, simTimeMs);
-              return mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu);
+              return mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode);
             })()
           : null;
       if (ePos && targetNode) {
@@ -1315,6 +1383,45 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             getPath: (d: { path: Array<[number, number, number]> }) => d.path,
             getColor: [250, 204, 21, 110],
             getWidth: 1.2,
+            widthUnits: 'pixels',
+          }),
+        );
+      }
+    }
+
+    if (graphicsPreset === 'cinematic') {
+      const { halos, spikes } = buildStellarCoronaAndSpikes(renderedNodes);
+      const deepClouds =
+        activeScale === 'interstellar' || activeScale === 'extragalactic'
+          ? buildDeepSkyVolumetricClouds(renderedNodes)
+          : [];
+      const allHalos = deepClouds.length > 0 ? [...deepClouds, ...halos] : halos;
+      if (allHalos.length > 0) {
+        result.push(
+          new ScatterplotLayer({
+            id: 'spaceengine-bloom-coronas',
+            data: allHalos,
+            radiusUnits: 'pixels',
+            getPosition: (d: CloudParticlePoint) => d.position,
+            getRadius: (d: CloudParticlePoint) => d.radiusPx,
+            getFillColor: (d: CloudParticlePoint) => d.color,
+            stroked: false,
+            updateTriggers: {
+              getPosition: [simTimeMs, activeScale, solarScaleMode],
+            },
+          }),
+        );
+      }
+      const bhJets = activeScale === 'extragalactic' ? buildExtragalacticJetPaths(renderedNodes) : [];
+      const allSpikes = bhJets.length > 0 ? [...spikes, ...bhJets] : spikes;
+      if (allSpikes.length > 0) {
+        result.push(
+          new PathLayer({
+            id: 'spaceengine-diffraction-spikes',
+            data: allSpikes,
+            getPath: (d: DiffractionSpikeSegment) => d.path,
+            getColor: (d: DiffractionSpikeSegment) => d.color,
+            getWidth: 1.1,
             widthUnits: 'pixels',
           }),
         );
@@ -1344,7 +1451,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         },
         onClick: (info: { object?: RenderedNode }) => {
           if (info.object) {
-            selectObject(info.object.id);
+            if (distanceMeasureMode && selectedObjectId && info.object.id !== selectedObjectId) {
+              setDistanceMeasureTargetId(info.object.id);
+            } else {
+              selectObject(info.object.id);
+            }
           }
         },
         updateTriggers: {
@@ -1444,7 +1555,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     }
 
     if (activeHohmann) {
-      const arcScene = activeHohmann.pointsAu.map((p) => mapSolarAuToScene(p.x, p.y, p.z));
+      const arcScene = activeHohmann.pointsAu.map((p) =>
+        mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
+      );
       result.push(
         new PathLayer({
           id: 'hohmann-transfer-arc',
@@ -1461,7 +1574,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const earthObj = objects.find((o) => o.id === 'planet-earth');
       const eState = earthObj?.kepler ? propagateKeplerianAu(earthObj.kepler, simTimeMs) : null;
       const ePos: [number, number, number] = eState
-        ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu)
+        ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode)
         : [110, 0, 0];
       const ldUnitScale = 22;
       const geoRadius = ldUnitScale * (42_164 / 384_400);
@@ -1537,6 +1650,23 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       );
     }
 
+    if (distanceMeasureMode && selectedObjectId && distanceMeasureTargetId) {
+      const nodeA = nodesById.get(selectedObjectId);
+      const nodeB = nodesById.get(distanceMeasureTargetId);
+      if (nodeA && nodeB && nodeA.id !== nodeB.id) {
+        result.push(
+          new PathLayer({
+            id: 'distance-meter-ruler',
+            data: [{ path: [nodeA.scenePos, nodeB.scenePos] }],
+            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
+            getColor: [34, 211, 238, 240],
+            getWidth: 2.5,
+            widthUnits: 'pixels',
+          }),
+        );
+      }
+    }
+
     return result;
   }, [
     activeScale,
@@ -1559,6 +1689,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     fireballsQuery.data,
     inFocusedExoSystem,
     focusedSystemPlanets,
+    solarScaleMode,
+    graphicsPreset,
+    distanceMeasureMode,
+    distanceMeasureTargetId,
+    setDistanceMeasureTargetId,
   ]);
 
   // 3. ISOLATED PULSE LAYERS (only these layers update on pulsePhase ticks)
@@ -1628,39 +1763,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     return new OrbitView({ id: 'orbit', controller: true, orbitAxis: 'Z' });
   }, [activeScale]);
 
-  return (
-    <div
-      className="telemetry-grid-bg relative h-full w-full overflow-hidden bg-black"
-      data-testid="space-viewport"
-    >
-      {webglOk ? (
-        <DeckGL
-          views={view}
-          viewState={activeScale === 'earth_orbit' ? globeViewState : orbitViewState}
-          onViewStateChange={(params) => {
-            if (activeScale === 'earth_orbit') {
-              setGlobeViewState(params.viewState as typeof INITIAL_GLOBE_VIEW_STATE);
-            } else {
-              setOrbitViewState(params.viewState as typeof INITIAL_ORBIT_VIEW_STATE);
-            }
-          }}
-          layers={layers}
-          getCursor={({ isHovering }) => (isHovering ? 'pointer' : 'grab')}
-        />
-      ) : (
-        <div
-          className="flex h-full w-full flex-col items-center justify-center p-8 text-center text-slate-300"
-          data-testid="webgl-fallback"
-        >
-          <p className="font-mono text-xs font-semibold tracking-wider text-cyan-400 uppercase">
-            WebGL Renderer Unavailable in Current Environment
-          </p>
-          <p className="mt-2 max-w-md text-xs text-slate-400">
-            Observatory telemetry, search, object dossiers, and trajectory feeds remain active.
-          </p>
-        </div>
-      )}
-
+  const viewportOverlays = (
+    <>
       {/* Zoomable Galaxies <-> Solar Systems Hierarchy & Quick Zoom HUD */}
       {(() => {
         const selectedObj = selectedObjectId ? objectsById.get(selectedObjectId) : undefined;
@@ -1698,7 +1802,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         return (
           <div
             data-testid="cosmic-zoom-breadcrumbs"
-            className="telemetry-panel absolute top-4 left-4 z-20 flex flex-wrap items-center gap-1.5 px-2.5 py-1.5 font-mono text-[10px]"
+            className="telemetry-panel pointer-events-auto absolute top-3 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-1.5 px-2.5 py-1.5 font-mono text-[10px]"
           >
             <button
               type="button"
@@ -1818,14 +1922,156 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 −
               </button>
             </div>
+
+            <button
+              type="button"
+              data-testid="distance-meter-toggle"
+              onClick={() => setDistanceMeasureMode(!distanceMeasureMode)}
+              className={`border px-1.5 py-0.5 transition ${
+                distanceMeasureMode
+                  ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+              }`}
+            >
+              MEASURE
+            </button>
+
+            {activeScale === 'solar_system' && (
+              <button
+                type="button"
+                data-testid="solar-scale-mode-btn"
+                onClick={() =>
+                  setSolarScaleMode(
+                    solarScaleMode === 'schematic' ? 'true_proportions' : 'schematic',
+                  )
+                }
+                className={`border px-1.5 py-0.5 transition ${
+                  solarScaleMode === 'true_proportions'
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                }`}
+              >
+                {solarScaleMode === 'true_proportions' ? 'SCALE: TRUE AU' : 'SCALE: SCHEMATIC'}
+              </button>
+            )}
+
+            <button
+              type="button"
+              data-testid="graphics-quality-btn"
+              onClick={() =>
+                setGraphicsPreset(graphicsPreset === 'cinematic' ? 'telemetry' : 'cinematic')
+              }
+              className={`border px-1.5 py-0.5 transition ${
+                graphicsPreset === 'cinematic'
+                  ? 'border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-200'
+                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+              }`}
+            >
+              {graphicsPreset === 'cinematic' ? 'GFX: SPACEENGINE' : 'GFX: RADAR'}
+            </button>
           </div>
         );
       })()}
 
+      {/* Interactive 3D Distance & Light-Time Meter HUD */}
+      {distanceMeasureMode &&
+        (() => {
+          const objA =
+            (selectedObjectId ? objectsById.get(selectedObjectId) : undefined) ??
+            objectsById.get('planet-earth') ??
+            visibleObjects[0];
+          const fallbackB =
+            visibleObjects.find((o) => o.id !== objA?.id) ??
+            objectsById.get('planet-mars') ??
+            objectsById.get('sol');
+          const objB =
+            (distanceMeasureTargetId ? objectsById.get(distanceMeasureTargetId) : undefined) ??
+            fallbackB;
+          const cmp = objA && objB ? compareSpaceObjects(objA, objB, simTimeMs) : null;
+          const sepAu = cmp?.separationAu ?? null;
+          const sepKm = sepAu !== null ? sepAu * AU_IN_KM : null;
+          const sepMly =
+            objA?.position &&
+            objB?.position &&
+            objA.position.unit === 'pc' &&
+            objB.position.unit === 'pc'
+              ? Math.hypot(
+                  objA.position.x - objB.position.x,
+                  objA.position.y - objB.position.y,
+                  objA.position.z - objB.position.z,
+                ) * 3.26156
+              : null;
+
+          return (
+            <div
+              data-testid="viewport-distance-hud"
+              className="telemetry-panel pointer-events-auto absolute top-16 left-3 z-20 flex flex-wrap items-center gap-3 border-cyan-500/40 px-3 py-2 font-mono text-[10px]"
+            >
+              <div>
+                <div className="font-bold text-cyan-300 uppercase">
+                  3D Distance Meter: {objA?.name ?? 'Origin'} ↔ {objB?.name ?? 'Target'}
+                </div>
+                <div className="mt-0.5 text-slate-200 tabular-nums">
+                  {sepAu !== null && sepKm !== null ? (
+                    <>
+                      {sepAu.toFixed(4)} AU · {Math.round(sepKm).toLocaleString()} km ·{' '}
+                      <span className="text-emerald-300">{formatLightTimeFromKm(sepKm)} @ c</span>
+                    </>
+                  ) : sepMly !== null ? (
+                    <>
+                      {sepMly >= 1000
+                        ? `${sepMly.toFixed(0)} ly (${(sepMly / 1_000_000).toFixed(2)} Mly)`
+                        : `${sepMly.toFixed(2)} light-years`}
+                    </>
+                  ) : (
+                    'Click any body in 3D scene or choose target →'
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center gap-1.5">
+                <select
+                  aria-label="Distance measurement target"
+                  value={objB?.id ?? ''}
+                  onChange={(e) => setDistanceMeasureTargetId(e.target.value)}
+                  className="border border-slate-700 bg-black px-1.5 py-0.5 text-[10px] text-slate-100"
+                >
+                  {visibleObjects
+                    .filter((o) => o.id !== objA?.id)
+                    .slice(0, 60)
+                    .map((o) => (
+                      <option key={o.id} value={o.id}>
+                        {o.name}
+                      </option>
+                    ))}
+                </select>
+                {objA && objB && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      selectObject(objB.id);
+                      setDistanceMeasureTargetId(objA.id);
+                    }}
+                    className="border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] text-cyan-200 hover:bg-cyan-500/25"
+                  >
+                    SWAP
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setDistanceMeasureMode(false)}
+                  className="border border-slate-700 bg-black px-1.5 py-0.5 text-[9px] text-slate-300 hover:text-white"
+                >
+                  CLOSE
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
       {/* Active Hohmann Transfer HUD Overlay */}
       {activeHohmann && (
         <div
-          className="telemetry-panel absolute top-14 left-4 z-20 flex items-center gap-3 px-3 py-2 font-mono text-[10px]"
+          className="telemetry-panel pointer-events-auto absolute top-16 left-3 z-20 flex items-center gap-3 px-3 py-2 font-mono text-[10px]"
           data-testid="viewport-transfer-hud"
         >
           <div>
@@ -1850,7 +2096,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       {/* Active NEO Close-Flyby Encounter HUD Overlay */}
       {flybyEncounter && activeScale === 'solar_system' && (
         <div
-          className="telemetry-panel absolute top-4 right-4 z-20 flex flex-wrap items-center gap-3 px-3 py-2 font-mono text-[10px]"
+          className="telemetry-panel pointer-events-auto absolute top-3 right-3 z-20 flex flex-wrap items-center gap-3 px-3 py-2 font-mono text-[10px]"
           data-testid="viewport-flyby-hud"
         >
           <div>
@@ -1892,7 +2138,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       )}
 
       {/* Telemetry Scale & Legend Strip */}
-      <div className="telemetry-panel absolute bottom-4 left-4 z-10 hidden items-center gap-3 px-3 py-1.5 font-mono text-[10px] text-slate-300 md:flex">
+      <div className="telemetry-panel pointer-events-auto absolute right-3 bottom-3 left-3 z-10 hidden w-auto flex-wrap items-center gap-x-3 gap-y-1 px-3 py-1.5 font-mono text-[10px] text-slate-300 md:flex">
         <span className="flex items-center gap-1.5">
           <span className="h-0.5 w-3.5 bg-sky-400" /> PAST
         </span>
@@ -1984,6 +2230,43 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         <span className="text-slate-600">|</span>
         <span className="text-slate-400 tabular-nums">{renderedNodes.length} TRACKED</span>
       </div>
+    </>
+  );
+
+  return (
+    <div
+      className="telemetry-grid-bg relative h-full w-full overflow-hidden bg-[#010308]"
+      data-testid="space-viewport"
+    >
+      {webglOk ? (
+        <DeckGL
+          views={view}
+          viewState={activeScale === 'earth_orbit' ? globeViewState : orbitViewState}
+          onViewStateChange={(params) => {
+            if (activeScale === 'earth_orbit') {
+              setGlobeViewState(params.viewState as typeof INITIAL_GLOBE_VIEW_STATE);
+            } else {
+              setOrbitViewState(params.viewState as typeof INITIAL_ORBIT_VIEW_STATE);
+            }
+          }}
+          layers={layers}
+          getCursor={({ isHovering }) => (isHovering ? 'pointer' : 'grab')}
+        />
+      ) : (
+        <div
+          className="flex h-full w-full flex-col items-center justify-center p-8 text-center text-slate-300"
+          data-testid="webgl-fallback"
+        >
+          <p className="font-mono text-xs font-semibold tracking-wider text-cyan-400 uppercase">
+            WebGL Renderer Unavailable in Current Environment
+          </p>
+          <p className="mt-2 max-w-md text-xs text-slate-400">
+            Observatory telemetry, search, object dossiers, and trajectory feeds remain active.
+          </p>
+        </div>
+      )}
+
+      {hudPortalEl ? createPortal(viewportOverlays, hudPortalEl) : viewportOverlays}
 
       {/* Hover Tooltip */}
       {hoverInfo && (

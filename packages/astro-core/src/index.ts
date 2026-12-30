@@ -13,5 +13,6 @@ export * from './catalogs/moonsAndWorlds.js';
 export * from './catalogs/multiAgency.js';
 export * from './catalogs/constellations.js';
 export * from './catalogs/capturedMedia.js';
+export * from './catalogs/interiorStructures.js';
 export * from './catalogs/telescopePointing.js';
 export * from './catalogs/baseline.js';

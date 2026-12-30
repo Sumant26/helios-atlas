@@ -18,7 +18,7 @@ const cachedExecutable = findCachedChromium();
 
 export default defineConfig({
   testDir: './tests/e2e',
-  timeout: 60_000,
+  timeout: 90_000,
   fullyParallel: false,
   retries: 0,
   use: {

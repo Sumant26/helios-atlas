@@ -83,7 +83,7 @@ export const TopTelemetryBar: React.FC<TopTelemetryBarProps> = ({
   }, [nightVision]);
 
   return (
-    <header className="z-30 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-slate-950/95 px-3 py-1.5 backdrop-blur md:px-4">
+    <header className="se-hud-bar z-30 flex min-h-13 shrink-0 flex-wrap items-center justify-between gap-2 border-b px-3 py-1.5 md:px-4">
       {/* Left: Brand & Rail toggle */}
       <div className="flex items-center gap-2">
         {activeView === 'atlas' && (

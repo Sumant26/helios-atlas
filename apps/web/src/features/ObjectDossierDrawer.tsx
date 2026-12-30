@@ -17,6 +17,7 @@ import {
   computeCosmologySnapshot,
   computeTargetAltitudeCurve,
   formatLightTimeFromKm,
+  getBodyInteriorProfile,
   interpolateTrajectory,
   propagateKeplerianAu,
   propagateTleAt,
@@ -92,7 +93,12 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
   const [pingProgress, setPingProgress] = useState<number | null>(null);
   const [pingStartedAt, setPingStartedAt] = useState<number>(0);
   const [pulsarPlaying, setPulsarPlaying] = useState(false);
+  const [selectedInteriorLayerId, setSelectedInteriorLayerId] = useState<string | null>(null);
   const stopAudioRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    setSelectedInteriorLayerId(null);
+  }, [selectedObjectId]);
 
   useEffect(() => {
     setPingProgress(null);
@@ -250,7 +256,7 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
     <aside
       aria-label="Object dossier"
       data-testid="object-dossier"
-      className="z-20 flex flex-col border-l border-slate-800/90 bg-[#060a11] md:h-full md:w-96 max-md:fixed max-md:inset-x-0 max-md:bottom-14 max-md:max-h-[54vh] max-md:border-t max-md:border-l-0"
+      className="se-hud-panel pointer-events-auto z-20 flex flex-col overflow-hidden md:my-2.5 md:mr-2.5 md:h-[calc(100%-1.25rem)] md:w-96 max-md:fixed max-md:inset-x-0 max-md:bottom-14 max-md:max-h-[54vh] max-md:border-t max-md:border-l-0"
     >
       {/* Instrument Header */}
       <div className="border-b border-slate-800/90 px-3.5 pt-3 pb-0">
@@ -279,22 +285,20 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
           <button
             type="button"
             onClick={() => setTrackedObjectId(isTracked ? null : obj.id)}
-            className={`border px-2 py-0.5 transition ${
-              isTracked
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
+            className={`border px-2 py-0.5 transition ${isTracked
+              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+              : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+              }`}
           >
             {isTracked ? 'LOCKED' : 'TRACK'}
           </button>
           <button
             type="button"
             onClick={() => togglePin(obj.id)}
-            className={`border px-2 py-0.5 transition ${
-              isPinned
-                ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
-            }`}
+            className={`border px-2 py-0.5 transition ${isPinned
+              ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+              : 'border-slate-800 bg-slate-950 text-slate-400 hover:text-white'
+              }`}
           >
             {isPinned ? 'PINNED' : 'PIN'}
           </button>
@@ -329,45 +333,44 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
             obj.id === 'ds-crab-pulsar' ||
             obj.id === 'ds-vela-pulsar' ||
             obj.id === 'ds-magnetar-sgr1806') && (
-            <button
-              type="button"
-              data-testid="listen-pulsar-btn"
-              onClick={() => {
-                if (pulsarPlaying) {
-                  stopAudioRef.current?.();
-                  stopAudioRef.current = null;
-                  setPulsarPlaying(false);
-                } else {
-                  const freq =
-                    typeof obj.metrics.spinFrequencyHz === 'number'
-                      ? obj.metrics.spinFrequencyHz
-                      : typeof obj.metrics.spinPeriodMs === 'number' && obj.metrics.spinPeriodMs > 0
-                        ? Math.min(44, 1000 / obj.metrics.spinPeriodMs)
-                        : 11.2;
-                  setPulsarPlaying(true);
-                  stopAudioRef.current = playPulsarSound(freq, 4, () => {
+              <button
+                type="button"
+                data-testid="listen-pulsar-btn"
+                onClick={() => {
+                  if (pulsarPlaying) {
+                    stopAudioRef.current?.();
                     stopAudioRef.current = null;
                     setPulsarPlaying(false);
-                  });
-                }
-              }}
-              className={`inline-flex items-center gap-1 border px-2 py-0.5 transition ${
-                pulsarPlaying
+                  } else {
+                    const freq =
+                      typeof obj.metrics.spinFrequencyHz === 'number'
+                        ? obj.metrics.spinFrequencyHz
+                        : typeof obj.metrics.spinPeriodMs === 'number' && obj.metrics.spinPeriodMs > 0
+                          ? Math.min(44, 1000 / obj.metrics.spinPeriodMs)
+                          : 11.2;
+                    setPulsarPlaying(true);
+                    stopAudioRef.current = playPulsarSound(freq, 4, () => {
+                      stopAudioRef.current = null;
+                      setPulsarPlaying(false);
+                    });
+                  }
+                }}
+                className={`inline-flex items-center gap-1 border px-2 py-0.5 transition ${pulsarPlaying
                   ? 'border-rose-400/60 bg-rose-500/20 text-rose-200'
                   : 'border-violet-500/40 bg-violet-500/10 text-violet-300 hover:bg-violet-500/20'
-              }`}
-            >
-              {pulsarPlaying ? (
-                <>
-                  <VolumeX className="h-2.5 w-2.5" /> STOP
-                </>
-              ) : (
-                <>
-                  <Volume2 className="h-2.5 w-2.5" /> SONIFY
-                </>
-              )}
-            </button>
-          )}
+                  }`}
+              >
+                {pulsarPlaying ? (
+                  <>
+                    <VolumeX className="h-2.5 w-2.5" /> STOP
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="h-2.5 w-2.5" /> SONIFY
+                  </>
+                )}
+              </button>
+            )}
         </div>
 
         {/* Flat Underline Tabs */}
@@ -377,11 +380,10 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
               key={t.id}
               type="button"
               onClick={() => setDossierTab(t.id)}
-              className={`flex-1 border-b-2 py-2 transition ${
-                dossierTab === t.id
-                  ? 'border-cyan-400 text-cyan-300'
-                  : 'border-transparent text-slate-500 hover:text-slate-300'
-              }`}
+              className={`flex-1 border-b-2 py-2 transition ${dossierTab === t.id
+                ? 'border-cyan-400 text-cyan-300'
+                : 'border-transparent text-slate-500 hover:text-slate-300'
+                }`}
             >
               {t.label}
             </button>
@@ -816,6 +818,137 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
                 );
               })()}
 
+            {/* Interactive Planetary / Solar / Exoplanet Interior Structure Cutaway */}
+            {(() => {
+              const interior = getBodyInteriorProfile(obj);
+              if (!interior) return null;
+              const sortedDesc = [...interior.layers].sort(
+                (a, b) => b.outerRadiusFrac - a.outerRadiusFrac,
+              );
+              const activeLayer =
+                interior.layers.find((l) => l.id === selectedInteriorLayerId) ??
+                interior.layers[0];
+              if (!activeLayer) return null;
+              const maxR = 54;
+              const cx = 66;
+              const cy = 66;
+
+              return (
+                <div
+                  data-testid="planetary-interior-card"
+                  className="border border-cyan-500/30 bg-cyan-500/5 px-2.5 py-2 font-mono text-[11px]"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-semibold text-cyan-300 uppercase">
+                      INTERIOR STRUCTURE CUTAWAY
+                    </span>
+                    <span className="text-[9px] text-slate-400">
+                      R {interior.radiusKm.toLocaleString()} km • {interior.bulkDensityGcm3} g/cm³
+                    </span>
+                  </div>
+                  <p className="mt-1 font-sans text-[10px] leading-snug text-slate-300">
+                    {interior.summary}
+                  </p>
+
+                  <div className="mt-2 grid grid-cols-[120px_minmax(0,1fr)] items-center gap-2.5">
+                    <svg
+                      viewBox="0 0 132 132"
+                      className="h-28 w-28 shrink-0"
+                      aria-label={`${obj.name} interior cross-section`}
+                    >
+                      {sortedDesc.map((layer) => {
+                        const r = Math.max(4, layer.outerRadiusFrac * maxR);
+                        const isSel = layer.id === activeLayer.id;
+                        return (
+                          <g
+                            key={layer.id}
+                            onClick={() => setSelectedInteriorLayerId(layer.id)}
+                            className="cursor-pointer"
+                          >
+                            <title>
+                              {layer.name}: {layer.depthRangeKm} ({layer.temperatureK})
+                            </title>
+                            <circle
+                              cx={cx}
+                              cy={cy}
+                              r={r}
+                              fill={layer.colorHex}
+                              fillOpacity={isSel ? 0.95 : 0.72}
+                              stroke={isSel ? '#ffffff' : '#020617'}
+                              strokeWidth={isSel ? 1.8 : 0.9}
+                            />
+                          </g>
+                        );
+                      })}
+                      {/* Quadrant cutaway highlight wedge for 3D cross-section depth */}
+                      <path
+                        d={`M ${cx} ${cy} L ${cx + maxR} ${cy} A ${maxR} ${maxR} 0 0 0 ${cx} ${cy - maxR} Z`}
+                        fill="#020617"
+                        fillOpacity="0.28"
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={cx}
+                        y1={cy}
+                        x2={cx + maxR}
+                        y2={cy}
+                        stroke="#f8fafc"
+                        strokeOpacity="0.45"
+                        strokeWidth="0.9"
+                        pointerEvents="none"
+                      />
+                      <line
+                        x1={cx}
+                        y1={cy}
+                        x2={cx}
+                        y2={cy - maxR}
+                        stroke="#f8fafc"
+                        strokeOpacity="0.45"
+                        strokeWidth="0.9"
+                        pointerEvents="none"
+                      />
+                    </svg>
+
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap gap-1">
+                        {interior.layers.map((layer) => (
+                          <button
+                            key={layer.id}
+                            type="button"
+                            onClick={() => setSelectedInteriorLayerId(layer.id)}
+                            className={`flex items-center gap-1 border px-1.5 py-0.5 text-[9px] transition ${layer.id === activeLayer.id
+                              ? 'border-cyan-400 bg-cyan-500/20 text-white'
+                              : 'border-slate-800 bg-black/70 text-slate-400 hover:text-slate-200'
+                              }`}
+                          >
+                            <span
+                              className="inline-block h-2 w-2 rounded-full"
+                              style={{ backgroundColor: layer.colorHex }}
+                            />
+                            <span>{layer.name.split(' ')[0]}</span>
+                          </button>
+                        ))}
+                      </div>
+                      <div className="border border-slate-800 bg-black/75 p-2 text-[10px]">
+                        <div className="font-semibold text-cyan-200">{activeLayer.name}</div>
+                        <div className="text-[9px] text-slate-400">{activeLayer.state}</div>
+                        <div className="mt-0.5 text-[9px] text-slate-400">
+                          Depth {activeLayer.depthRangeKm} · Temp{' '}
+                          <span className="text-amber-300">{activeLayer.temperatureK}</span>
+                        </div>
+                        <div className="mt-0.5 text-[9px] text-emerald-300">
+                          {activeLayer.composition}
+                        </div>
+                        <div className="mt-0.5 font-sans text-[9px] leading-snug text-slate-300">
+                          {activeLayer.summary}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             {/* Active DSN Connection */}
             {activeDsn.length > 0 && (
               <div className="border border-emerald-500/30 bg-emerald-500/5 px-2.5 py-2 font-mono text-[11px]">
@@ -874,69 +1007,69 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
                         }> =
                           trajectory?.points && trajectory.points.length > 0
                             ? trajectory.points.map((pt) => {
-                                const vAuDay =
-                                  pt.vx !== undefined && pt.vy !== undefined && pt.vz !== undefined
-                                    ? Math.hypot(pt.vx, pt.vy, pt.vz)
-                                    : 0;
-                                const speedKmS =
-                                  unitLabel === 'au' ? (vAuDay * AU_IN_KM) / 86_400 : vAuDay;
-                                return {
-                                  iso: new Date(pt.timestampMs).toISOString(),
-                                  x: Number(pt.x.toFixed(6)),
-                                  y: Number(pt.y.toFixed(6)),
-                                  z: Number(pt.z.toFixed(6)),
-                                  speedKmS: Number(speedKmS.toFixed(3)),
-                                };
-                              })
+                              const vAuDay =
+                                pt.vx !== undefined && pt.vy !== undefined && pt.vz !== undefined
+                                  ? Math.hypot(pt.vx, pt.vy, pt.vz)
+                                  : 0;
+                              const speedKmS =
+                                unitLabel === 'au' ? (vAuDay * AU_IN_KM) / 86_400 : vAuDay;
+                              return {
+                                iso: new Date(pt.timestampMs).toISOString(),
+                                x: Number(pt.x.toFixed(6)),
+                                y: Number(pt.y.toFixed(6)),
+                                z: Number(pt.z.toFixed(6)),
+                                speedKmS: Number(speedKmS.toFixed(3)),
+                              };
+                            })
                             : Array.from({ length: 24 }, (_, idx) => {
-                                const tMs = simTimeMs + idx * 3600_000;
-                                if (obj.tle) {
-                                  const sat = propagateTleAt(obj.tle, tMs);
-                                  return {
-                                    iso: new Date(tMs).toISOString(),
-                                    x: Number((sat?.xKm ?? 0).toFixed(3)),
-                                    y: Number((sat?.yKm ?? 0).toFixed(3)),
-                                    z: Number((sat?.zKm ?? 0).toFixed(3)),
-                                    speedKmS: Number((sat?.speedKmS ?? 0).toFixed(3)),
-                                  };
-                                }
-                                if (obj.kepler && !obj.parentId) {
-                                  const kep = propagateKeplerianAu(obj.kepler, tMs);
-                                  return {
-                                    iso: new Date(tMs).toISOString(),
-                                    x: Number(kep.xAu.toFixed(6)),
-                                    y: Number(kep.yAu.toFixed(6)),
-                                    z: Number(kep.zAu.toFixed(6)),
-                                    speedKmS: Number(kep.speedKmS.toFixed(3)),
-                                  };
-                                }
-                                const resolved = resolveObjectHeliocentricAu(obj, lookupMap, tMs);
+                              const tMs = simTimeMs + idx * 3600_000;
+                              if (obj.tle) {
+                                const sat = propagateTleAt(obj.tle, tMs);
                                 return {
                                   iso: new Date(tMs).toISOString(),
-                                  x: Number((resolved?.xAu ?? 0).toFixed(6)),
-                                  y: Number((resolved?.yAu ?? 0).toFixed(6)),
-                                  z: Number((resolved?.zAu ?? 0).toFixed(6)),
-                                  speedKmS: Number((resolved?.speedKmS ?? 0).toFixed(3)),
+                                  x: Number((sat?.xKm ?? 0).toFixed(3)),
+                                  y: Number((sat?.yKm ?? 0).toFixed(3)),
+                                  z: Number((sat?.zKm ?? 0).toFixed(3)),
+                                  speedKmS: Number((sat?.speedKmS ?? 0).toFixed(3)),
                                 };
-                              });
+                              }
+                              if (obj.kepler && !obj.parentId) {
+                                const kep = propagateKeplerianAu(obj.kepler, tMs);
+                                return {
+                                  iso: new Date(tMs).toISOString(),
+                                  x: Number(kep.xAu.toFixed(6)),
+                                  y: Number(kep.yAu.toFixed(6)),
+                                  z: Number(kep.zAu.toFixed(6)),
+                                  speedKmS: Number(kep.speedKmS.toFixed(3)),
+                                };
+                              }
+                              const resolved = resolveObjectHeliocentricAu(obj, lookupMap, tMs);
+                              return {
+                                iso: new Date(tMs).toISOString(),
+                                x: Number((resolved?.xAu ?? 0).toFixed(6)),
+                                y: Number((resolved?.yAu ?? 0).toFixed(6)),
+                                z: Number((resolved?.zAu ?? 0).toFixed(6)),
+                                speedKmS: Number((resolved?.speedKmS ?? 0).toFixed(3)),
+                              };
+                            });
 
                         const content =
                           fmt === 'json'
                             ? JSON.stringify(
-                                {
-                                  objectId: obj.id,
-                                  name: obj.name,
-                                  unit: unitLabel,
-                                  source: trajectory?.source ?? obj.source,
-                                  samples: rows,
-                                },
-                                null,
-                                2,
-                              )
+                              {
+                                objectId: obj.id,
+                                name: obj.name,
+                                unit: unitLabel,
+                                source: trajectory?.source ?? obj.source,
+                                samples: rows,
+                              },
+                              null,
+                              2,
+                            )
                             : [
-                                `timestamp_utc,x_${unitLabel},y_${unitLabel},z_${unitLabel},speed_km_s`,
-                                ...rows.map((r) => `${r.iso},${r.x},${r.y},${r.z},${r.speedKmS}`),
-                              ].join('\n');
+                              `timestamp_utc,x_${unitLabel},y_${unitLabel},z_${unitLabel},speed_km_s`,
+                              ...rows.map((r) => `${r.iso},${r.x},${r.y},${r.z},${r.speedKmS}`),
+                            ].join('\n');
                         const blob = new Blob([content], {
                           type: fmt === 'json' ? 'application/json' : 'text/csv;charset=utf-8;',
                         });

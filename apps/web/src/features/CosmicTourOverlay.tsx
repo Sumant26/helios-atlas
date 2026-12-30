@@ -102,7 +102,7 @@ export const CosmicTourOverlay: React.FC = () => {
 
   return (
     <div
-      className="telemetry-panel absolute top-4 left-1/2 z-30 w-[min(92vw,420px)] -translate-x-1/2 border-cyan-500/45 bg-[#050911]/95 px-3.5 py-2.5 font-mono text-[11px] shadow-2xl"
+      className="telemetry-panel pointer-events-auto absolute top-4 left-1/2 z-30 w-[min(92vw,420px)] -translate-x-1/2 border-cyan-500/45 px-3.5 py-2.5 font-mono text-[11px] shadow-2xl"
       data-testid="cosmic-tour-hud"
     >
       <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-1.5">

@@ -1,5 +1,6 @@
 import type { SpaceObject, TrajectoryPoint, UniverseScale } from '@helios/astro-core';
 import { interpolateTrajectory, propagateKeplerianAu, propagateTleAt } from '@helios/astro-core';
+import type { SolarScaleMode } from '../state/uiStore.js';
 
 export function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -9,13 +10,19 @@ export function hexToRgb(hex: string): [number, number, number] {
 }
 
 /**
- * Non-linear radial compression for Solar System view so inner planets (0.39-1.5 AU),
- * outer giants (5-30 AU), and Voyager 1 (~166 AU) remain simultaneously legible.
+ * Radial mapping for Solar System view:
+ * - 'schematic' (default): non-linear power compression so inner planets, outer giants, and Voyager remain visible together.
+ * - 'true_proportions': linear AU scaling (42 units/AU) revealing real interplanetary distances.
  */
-export function mapSolarAuToScene(x: number, y: number, z: number): [number, number, number] {
+export function mapSolarAuToScene(
+  x: number,
+  y: number,
+  z: number,
+  scaleMode: SolarScaleMode = 'schematic',
+): [number, number, number] {
   const r = Math.hypot(x, y, z);
   if (r < 1e-9) return [0, 0, 0];
-  const rScene = Math.pow(r, 0.68) * 110;
+  const rScene = scaleMode === 'true_proportions' ? r * 42 : Math.pow(r, 0.68) * 110;
   const k = rScene / r;
   return [x * k, y * k, z * k];
 }
@@ -71,6 +78,7 @@ export function buildSolarBeltPoints(
   outerAu: number,
   count: number,
   seedOffset = 1,
+  scaleMode: SolarScaleMode = 'schematic',
 ): Array<[number, number, number]> {
   const pts: Array<[number, number, number]> = [];
   let s = seedOffset * 9301 + 49297;
@@ -82,7 +90,7 @@ export function buildSolarBeltPoints(
     const r = innerAu + nextRand() * (outerAu - innerAu);
     const theta = nextRand() * Math.PI * 2;
     const z = (nextRand() - 0.5) * (outerAu - innerAu) * 0.14;
-    pts.push(mapSolarAuToScene(Math.cos(theta) * r, Math.sin(theta) * r, z));
+    pts.push(mapSolarAuToScene(Math.cos(theta) * r, Math.sin(theta) * r, z, scaleMode));
   }
   return pts;
 }
@@ -139,15 +147,16 @@ export function resolveParentScenePosition(
   timestampMs: number,
   livePositions: Map<string, LivePositionEntry>,
   objectsById?: Map<string, SpaceObject>,
+  scaleMode: SolarScaleMode = 'schematic',
 ): [number, number, number] | null {
   const parentLive = livePositions.get(parentId);
   if (parentLive) {
-    return mapSolarAuToScene(parentLive.x, parentLive.y, parentLive.z);
+    return mapSolarAuToScene(parentLive.x, parentLive.y, parentLive.z, scaleMode);
   }
   const parentObj = objectsById?.get(parentId);
   if (parentObj?.kepler) {
     const st = propagateKeplerianAu(parentObj.kepler, timestampMs);
-    return mapSolarAuToScene(st.xAu, st.yAu, st.zAu);
+    return mapSolarAuToScene(st.xAu, st.yAu, st.zAu, scaleMode);
   }
   return null;
 }
@@ -159,6 +168,7 @@ export function computeObjectScenePosition(
   livePositions: Map<string, LivePositionEntry>,
   selectedTrajectory?: TrajectoryPoint[],
   objectsById?: Map<string, SpaceObject>,
+  scaleMode: SolarScaleMode = 'schematic',
 ): [number, number, number] | null {
   if (scale === 'earth_orbit') {
     const cached = livePositions.get(obj.id);
@@ -179,6 +189,7 @@ export function computeObjectScenePosition(
         timestampMs,
         livePositions,
         objectsById,
+        scaleMode,
       );
       if (!parentScene) return null;
       const localCached = livePositions.get(obj.id);
@@ -199,18 +210,18 @@ export function computeObjectScenePosition(
 
     if (selectedTrajectory && selectedTrajectory.length > 1) {
       const pt = interpolateTrajectory(selectedTrajectory, timestampMs);
-      if (pt) return mapSolarAuToScene(pt.x, pt.y, pt.z);
+      if (pt) return mapSolarAuToScene(pt.x, pt.y, pt.z, scaleMode);
     }
     const cached = livePositions.get(obj.id);
     if (cached) {
-      return mapSolarAuToScene(cached.x, cached.y, cached.z);
+      return mapSolarAuToScene(cached.x, cached.y, cached.z, scaleMode);
     }
     if (obj.kepler) {
       const st = propagateKeplerianAu(obj.kepler, timestampMs);
-      return mapSolarAuToScene(st.xAu, st.yAu, st.zAu);
+      return mapSolarAuToScene(st.xAu, st.yAu, st.zAu, scaleMode);
     }
     if (obj.position && obj.position.unit === 'au') {
-      return mapSolarAuToScene(obj.position.x, obj.position.y, obj.position.z);
+      return mapSolarAuToScene(obj.position.x, obj.position.y, obj.position.z, scaleMode);
     }
     return null;
   }
@@ -227,6 +238,7 @@ export function splitTrajectoryPastFuture(
   timestampMs: number,
   scale: UniverseScale,
   moonParentScenePos?: [number, number, number] | null,
+  scaleMode: SolarScaleMode = 'schematic',
 ): {
   past: Array<[number, number, number]>;
   future: Array<[number, number, number]>;
@@ -247,7 +259,7 @@ export function splitTrajectoryPastFuture(
           moonParentScenePos[2] + off[2],
         ];
       }
-      return mapSolarAuToScene(pt.x, pt.y, pt.z);
+      return mapSolarAuToScene(pt.x, pt.y, pt.z, scaleMode);
     }
     if (scale === 'interstellar' || scale === 'extragalactic') {
       return mapDeepSpaceToScene(pt.x, pt.y, pt.z, scale);

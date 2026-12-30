@@ -5,6 +5,8 @@ export type DossierTab = 'overview' | 'orbit' | 'media' | 'provenance';
 export type ObservatoryView = 'atlas' | 'sky' | 'launches' | 'compare' | 'radar' | 'gallery';
 
 export type SatelliteConstellationGroup = 'none' | 'gps-ops' | 'galileo' | 'starlink' | 'amateur';
+export type SolarScaleMode = 'schematic' | 'true_proportions';
+export type GraphicsPreset = 'cinematic' | 'telemetry';
 
 interface UiState {
   activeView: ObservatoryView;
@@ -26,6 +28,10 @@ interface UiState {
   sseConnected: boolean;
   nightVision: boolean;
   showSkyGrid: boolean;
+  solarScaleMode: SolarScaleMode;
+  graphicsPreset: GraphicsPreset;
+  distanceMeasureMode: boolean;
+  distanceMeasureTargetId: string | null;
   tourActive: boolean;
   tourIndex: number;
   transferMission: { originId: string; targetId: string } | null;
@@ -53,6 +59,10 @@ interface UiState {
   setSseConnected: (connected: boolean) => void;
   toggleNightVision: () => void;
   toggleSkyGrid: () => void;
+  setSolarScaleMode: (mode: SolarScaleMode) => void;
+  setGraphicsPreset: (preset: GraphicsPreset) => void;
+  setDistanceMeasureMode: (enabled: boolean) => void;
+  setDistanceMeasureTargetId: (id: string | null) => void;
   setTourActive: (active: boolean) => void;
   setTourIndex: (idx: number) => void;
   setActiveConstellation: (group: SatelliteConstellationGroup) => void;
@@ -91,6 +101,10 @@ export const useUiStore = create<UiState>((set) => ({
   sseConnected: false,
   nightVision: false,
   showSkyGrid: true,
+  solarScaleMode: 'schematic',
+  graphicsPreset: 'cinematic',
+  distanceMeasureMode: false,
+  distanceMeasureTargetId: null,
   tourActive: false,
   tourIndex: 0,
   transferMission: null,
@@ -127,6 +141,17 @@ export const useUiStore = create<UiState>((set) => ({
   setSseConnected: (sseConnected) => set({ sseConnected }),
   toggleNightVision: () => set((state) => ({ nightVision: !state.nightVision })),
   toggleSkyGrid: () => set((state) => ({ showSkyGrid: !state.showSkyGrid })),
+  setSolarScaleMode: (solarScaleMode) => set({ solarScaleMode }),
+  setGraphicsPreset: (graphicsPreset) => set({ graphicsPreset }),
+  setDistanceMeasureMode: (distanceMeasureMode) =>
+    set((state) => ({
+      distanceMeasureMode,
+      distanceMeasureTargetId: distanceMeasureMode
+        ? (state.distanceMeasureTargetId ??
+          (state.selectedObjectId === 'planet-earth' ? 'planet-mars' : 'planet-earth'))
+        : state.distanceMeasureTargetId,
+    })),
+  setDistanceMeasureTargetId: (distanceMeasureTargetId) => set({ distanceMeasureTargetId }),
   setTourActive: (tourActive) => set({ tourActive, activeView: 'atlas' }),
   setTourIndex: (tourIndex) => set({ tourIndex }),
   setActiveConstellation: (activeConstellation) => set({ activeConstellation }),

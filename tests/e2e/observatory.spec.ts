@@ -47,6 +47,14 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await dossier.getByRole('button', { name: 'SEND DSN PING' }).click();
     await expect(dossier.getByTestId('rtlt-ping-simulator')).toContainText('Outbound beam');
     await expect(dossier.getByTestId('object-visual-preview').locator('img')).toBeVisible();
+    await expect(page.getByTestId('solar-scale-mode-btn')).toContainText('SCALE: SCHEMATIC');
+    await page.getByTestId('solar-scale-mode-btn').click();
+    await expect(page.getByTestId('solar-scale-mode-btn')).toContainText('SCALE: TRUE AU');
+    await page.getByTestId('solar-scale-mode-btn').click();
+    await expect(page.getByTestId('graphics-quality-btn')).toContainText('GFX: SPACEENGINE');
+    await page.getByTestId('graphics-quality-btn').click();
+    await expect(page.getByTestId('graphics-quality-btn')).toContainText('GFX: RADAR');
+    await page.getByTestId('graphics-quality-btn').click();
 
     // Search for Orion constellation, open dossier, altitude curve, star chart, and 2x2 mosaic
     await page.getByRole('button', { name: 'Open universal search' }).click();
@@ -66,6 +74,11 @@ test.describe('Helios Atlas Observatory E2E', () => {
 
     // Switch scales to Extragalactic, verify breadcrumbs & zoom into TRAPPIST-1 3D system
     await expect(page.getByTestId('cosmic-zoom-breadcrumbs')).toBeVisible();
+    await expect(page.getByTestId('distance-meter-toggle')).toBeVisible();
+    await page.getByTestId('distance-meter-toggle').click();
+    await expect(page.getByTestId('viewport-distance-hud')).toBeVisible();
+    await page.getByTestId('viewport-distance-hud').getByRole('button', { name: 'CLOSE' }).click();
+    await expect(page.getByTestId('time-epoch-select')).toBeVisible();
     await page.getByTestId('viewport-zoom-in').click();
     await page.getByRole('button', { name: /Extragalactic/i }).click();
     await expect(page.getByText(/Whirlpool Galaxy/i).first()).toBeVisible();
@@ -105,6 +118,9 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await page.getByRole('button', { name: /Sky Pass/i }).click();
     await expect(page.getByTestId('sky-pass-panel')).toContainText('Over Your Sky Right Now');
     await expect(page.getByTestId('polar-sky-dome')).toBeVisible();
+    await expect(page.getByTestId('dome-grid-controls')).toBeVisible();
+    await page.getByTestId('dome-grid-controls').getByRole('button', { name: 'EQUATOR' }).click();
+    await expect(page.getByTestId('dome-equatorial-arc')).toBeVisible();
     await expect(page.getByTestId('polar-scope-clock')).toBeVisible();
     await expect(page.getByTestId('polar-reticle-svg')).toBeVisible();
     await page.getByLabel('Meridian flip target').selectOption('con-cygnus');

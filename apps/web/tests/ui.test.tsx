@@ -11,6 +11,7 @@ import { CosmicTourOverlay } from '../src/features/CosmicTourOverlay.js';
 import { ExoplanetSystemOrrery } from '../src/features/ExoplanetSystemOrrery.js';
 import { LaunchesCrewPanel } from '../src/features/LaunchesCrewPanel.js';
 import { NeoScatterPlot } from '../src/features/NeoScatterPlot.js';
+import { ObjectDossierDrawer } from '../src/features/ObjectDossierDrawer.js';
 import { ObjectVisualCard } from '../src/features/ObjectVisualCard.js';
 import { PolarSkyDome } from '../src/features/PolarSkyDome.js';
 import { TimeScrubberBar } from '../src/features/TimeScrubberBar.js';
@@ -20,7 +21,17 @@ import { useCityStore } from '../src/state/cityStore.js';
 import { useUiStore } from '../src/state/uiStore.js';
 import { useUrlSync } from '../src/state/urlSync.js';
 import { useWatchlistStore } from '../src/state/watchlistStore.js';
-import { buildSolarBeltPoints, computeObjectScenePosition } from '../src/visualization/sceneMath.js';
+import {
+  buildSolarBeltPoints,
+  computeObjectScenePosition,
+  mapSolarAuToScene,
+} from '../src/visualization/sceneMath.js';
+import { classifySpaceEngineShader } from '../src/visualization/SpaceEngineShaderPreview.js';
+import {
+  buildGalacticNebulaBand,
+  buildSpectralStarfield,
+  buildStellarCoronaAndSpikes,
+} from '../src/visualization/spaceEngineLayers.js';
 import { propagateBatchSync } from '../src/workers/orbitWorker.js';
 
 describe('@helios/web UI components', () => {
@@ -213,6 +224,9 @@ describe('@helios/web UI components', () => {
     );
 
     expect(screen.getByTestId('polar-sky-dome')).toBeInTheDocument();
+    expect(screen.getByTestId('dome-grid-controls')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'EQUATOR' }));
+    expect(screen.getByTestId('dome-equatorial-arc')).toBeInTheDocument();
     fireEvent.click(screen.getByTestId('dome-constellation-con-orion'));
     expect(onSelect).toHaveBeenCalledWith('con-orion', 'interstellar');
     expect(screen.getByTestId('neo-scatter-plot')).toBeInTheDocument();
@@ -486,5 +500,55 @@ describe('@helios/web UI components', () => {
     render(<UrlSyncHarness />);
     expect(useUiStore.getState().activeScale).toBe('interstellar');
     expect(useUiStore.getState().focusedSystemId).toBe('star-trappist1');
+    cleanup();
+
+    const linearPos = mapSolarAuToScene(5.2, 0, 0, 'true_proportions');
+    expect(linearPos[0]).toBeCloseTo(218.4, 1);
+
+    render(<TimeScrubberBar />);
+    fireEvent.change(screen.getByTestId('time-epoch-select'), { target: { value: 'apollo11' } });
+    expect(new Date(clockStore.getSnapshot().timeMs).toISOString()).toBe('1969-07-20T20:17:40.000Z');
+    cleanup();
+    clockStore.resetToLive();
+
+    const jupiter = BASELINE_SPACE_OBJECTS.find((o) => o.id === 'planet-jupiter');
+    if (!jupiter) throw new Error('Missing Jupiter');
+    useUiStore.setState({ selectedObjectId: 'planet-jupiter', activeScale: 'solar_system', dossierTab: 'overview' });
+    const qcInterior = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    qcInterior.setQueryData(['object', 'planet-jupiter'], {
+      object: jupiter,
+      activeDsnLinks: [],
+    });
+    render(
+      <QueryClientProvider client={qcInterior}>
+        <ObjectDossierDrawer objects={BASELINE_SPACE_OBJECTS} />
+      </QueryClientProvider>,
+    );
+    const interiorCard = screen.getByTestId('planetary-interior-card');
+    expect(interiorCard).toBeInTheDocument();
+    expect(interiorCard).toHaveTextContent('Liquid Metallic Hydrogen');
+    fireEvent.click(screen.getByRole('button', { name: /Liquid/i }));
+    expect(interiorCard).toHaveTextContent('Conducting Proton-Electron Fluid');
+
+    // SpaceEngine procedural starfield, galactic nebula band, corona spikes & GLSL shader toggle
+    expect(buildSpectralStarfield(120)).toHaveLength(120);
+    expect(buildGalacticNebulaBand(60)).toHaveLength(60);
+    const jupShader = classifySpaceEngineShader(jupiter);
+    expect(jupShader.badge).toBe('GAS GIANT GLSL');
+    expect(jupShader.isGasGiant).toBe(1);
+    const coronaCheck = buildStellarCoronaAndSpikes([
+      {
+        id: 'planet-jupiter',
+        object: jupiter,
+        scenePos: [100, 0, 0],
+        radiusPx: 6.5,
+        color: [255, 200, 140, 255],
+      },
+    ]);
+    expect(coronaCheck.halos.length).toBeGreaterThanOrEqual(1);
+
+    fireEvent.click(screen.getByTestId('visual-render-mode-toggle'));
+    expect(screen.getByTestId('spaceengine-shader-canvas')).toBeInTheDocument();
+    expect(screen.getByTestId('object-visual-preview')).toHaveTextContent('GAS GIANT GLSL');
   });
 });

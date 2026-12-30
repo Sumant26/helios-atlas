@@ -771,3 +771,60 @@ export function computeTwilightFlareWindows(
       flareType: p.maxElevationDeg >= 45 ? 'Station Flare Window' : 'Twilight Bright Pass',
     }));
 }
+
+export interface SkyCoordinateDomeSample {
+  azimuthDeg: number;
+  altitudeDeg: number;
+}
+
+/**
+ * Projects the Ecliptic Plane (太阳 apparent path & zodiac belt) onto the observer's local horizon dome.
+ */
+export function computeEclipticDomeArc(
+  latDeg: number,
+  lonDeg: number,
+  timestampMs: number,
+  samples = 72,
+): SkyCoordinateDomeSample[] {
+  const date = new Date(timestampMs);
+  const observer = new Astronomy.Observer(latDeg, lonDeg, 50);
+  const epsRad = degToRad(23.439291);
+  const pts: SkyCoordinateDomeSample[] = [];
+  for (let i = 0; i <= samples; i++) {
+    const lambdaRad = (Math.PI * 2 * i) / samples;
+    const raRad = Math.atan2(Math.sin(lambdaRad) * Math.cos(epsRad), Math.cos(lambdaRad));
+    const decRad = Math.asin(Math.sin(lambdaRad) * Math.sin(epsRad));
+    const raHours = (((radToDeg(raRad) / 15) % 24) + 24) % 24;
+    const decDeg = radToDeg(decRad);
+    const hor = Astronomy.Horizon(date, observer, raHours, decDeg, 'normal');
+    pts.push({
+      azimuthDeg: Number(hor.azimuth.toFixed(2)),
+      altitudeDeg: Number(hor.altitude.toFixed(2)),
+    });
+  }
+  return pts;
+}
+
+/**
+ * Projects a constant-declination circle (default: 0° Celestial Equator) onto the local sky dome.
+ */
+export function computeEquatorialDomeArc(
+  latDeg: number,
+  lonDeg: number,
+  timestampMs: number,
+  decDeg = 0,
+  samples = 72,
+): SkyCoordinateDomeSample[] {
+  const date = new Date(timestampMs);
+  const observer = new Astronomy.Observer(latDeg, lonDeg, 50);
+  const pts: SkyCoordinateDomeSample[] = [];
+  for (let i = 0; i <= samples; i++) {
+    const raHours = (24 * i) / samples;
+    const hor = Astronomy.Horizon(date, observer, raHours, decDeg, 'normal');
+    pts.push({
+      azimuthDeg: Number(hor.azimuth.toFixed(2)),
+      altitudeDeg: Number(hor.altitude.toFixed(2)),
+    });
+  }
+  return pts;
+}

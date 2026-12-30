@@ -5,6 +5,7 @@ import {
   type MediaItem,
   type SpaceObject,
 } from '@helios/astro-core';
+import { SpaceEngineShaderPreview } from '../visualization/SpaceEngineShaderPreview.js';
 
 interface ObjectVisualCardProps {
   object: SpaceObject;
@@ -271,6 +272,18 @@ const ConstellationStarChart: React.FC<{
   );
 };
 
+type SurveyBandId = 'auto' | 'dss2' | '2mass' | 'galex' | 'panstarrs';
+
+const SURVEY_BANDS: Array<{ id: SurveyBandId; label: string; hips?: string }> = [
+  { id: 'auto', label: 'Auto' },
+  { id: 'dss2', label: 'DSS2 Opt', hips: 'CDS/P/DSS2/color' },
+  { id: '2mass', label: '2MASS IR', hips: 'CDS/P/2MASS/color' },
+  { id: 'galex', label: 'GALEX UV', hips: 'CDS/P/GALEXGR6_7/NUV' },
+  { id: 'panstarrs', label: 'Pan-STARRS', hips: 'CDS/P/PanSTARRS/DR1/color-z-zg-g' },
+];
+
+const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
+
 export const ObjectVisualCard: React.FC<ObjectVisualCardProps> = ({
   object,
   mediaItems,
@@ -287,20 +300,9 @@ export const ObjectVisualCard: React.FC<ObjectVisualCardProps> = ({
     candidates.push({ url: object.imageUrl, title: `${object.name} — NASA/JPL Imagery` });
   }
 
-type SurveyBandId = 'auto' | 'dss2' | '2mass' | 'galex' | 'panstarrs';
-
-const SURVEY_BANDS: Array<{ id: SurveyBandId; label: string; hips?: string }> = [
-  { id: 'auto', label: 'Auto' },
-  { id: 'dss2', label: 'DSS2 Opt', hips: 'CDS/P/DSS2/color' },
-  { id: '2mass', label: '2MASS IR', hips: 'CDS/P/2MASS/color' },
-  { id: 'galex', label: 'GALEX UV', hips: 'CDS/P/GALEXGR6_7/NUV' },
-  { id: 'panstarrs', label: 'Pan-STARRS', hips: 'CDS/P/PanSTARRS/DR1/color-z-zg-g' },
-];
-
-const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
-
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
   const [showStarChart, setShowStarChart] = useState(false);
+  const [preferShader, setPreferShader] = useState(false);
   const [fovPreset, setFovPreset] = useState<OpticsPresetId>('binoc');
   const [focalMm, setFocalMm] = useState(200);
   const [sensorId, setSensorId] = useState<SensorSpec['id']>('apsc');
@@ -311,6 +313,7 @@ const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
   useEffect(() => {
     setFailedUrls([]);
     setShowStarChart(false);
+    setPreferShader(false);
     setSurveyBand('auto');
     setSurveyFov(object.category === 'constellation' ? 1.5 : 0.25);
   }, [object.id, object.category]);
@@ -356,7 +359,7 @@ const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
             customHdeg={customHdeg}
             mosaic2x2={mosaic2x2}
           />
-        ) : active ? (
+        ) : active && !preferShader ? (
           <img
             src={active.url}
             alt={active.title}
@@ -364,8 +367,13 @@ const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
             onError={() => setFailedUrls((prev) => [...prev, active.url])}
             className="h-44 w-full bg-black object-cover"
           />
-        ) : (
+        ) : object.category === 'spacecraft' ||
+          object.category === 'satellite' ||
+          object.category === 'asteroid' ||
+          object.category === 'comet' ? (
           <ProceduralSpaceVisual object={object} />
+        ) : (
+          <SpaceEngineShaderPreview object={object} />
         )}
 
         {supportsSensorCalc && !constellationDef && fovPreset === 'custom' && (
@@ -414,14 +422,38 @@ const SURVEY_FOV_OPTIONS = [0.1, 0.25, 0.5, 1.5] as const;
               GALLERY ({mediaItems.length})
             </button>
           )}
+          {!constellationDef &&
+            active &&
+            object.category !== 'spacecraft' &&
+            object.category !== 'satellite' &&
+            object.category !== 'asteroid' &&
+            object.category !== 'comet' && (
+              <button
+                type="button"
+                data-testid="visual-render-mode-toggle"
+                onClick={() => setPreferShader((v) => !v)}
+                className={`border px-1.5 py-0.5 text-[9px] transition ${
+                  preferShader
+                    ? 'border-fuchsia-400/60 bg-fuchsia-500/20 text-fuchsia-200'
+                    : 'border-slate-700 bg-black text-slate-300 hover:text-white'
+                }`}
+              >
+                {preferShader ? 'NASA PHOTO' : '3D SHADER'}
+              </button>
+            )}
           <span className="border border-slate-700 bg-black px-1.5 py-0.5 text-[9px] uppercase text-cyan-300">
-            {active
+            {active && !preferShader
               ? active.url.includes('alasky.cds.unistra.fr')
                 ? 'SKY SURVEY'
                 : active.url.includes('wikimedia.org')
                   ? 'ARCHIVE PHOTO'
                   : 'NASA IMAGE'
-              : 'SIM'}
+              : object.category === 'spacecraft' ||
+                  object.category === 'satellite' ||
+                  object.category === 'asteroid' ||
+                  object.category === 'comet'
+                ? 'SIM'
+                : 'GLSL SHADER'}
           </span>
         </div>
       </div>
