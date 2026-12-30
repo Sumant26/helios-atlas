@@ -22,6 +22,18 @@ import { useUiStore } from '../src/state/uiStore.js';
 import { useUrlSync } from '../src/state/urlSync.js';
 import { useWatchlistStore } from '../src/state/watchlistStore.js';
 import {
+  buildRingMesh,
+  buildSphereMesh,
+  computeOrbitCameraEye,
+  EARTH_3D_RADIUS,
+  geoToEarth3d,
+  invertMat4,
+  lookAtMat4,
+  multiplyMat4,
+  perspectiveMat4,
+  projectWorldToScreen,
+} from '../src/visualization/math3d.js';
+import {
   buildSolarBeltPoints,
   computeObjectScenePosition,
   mapSolarAuToScene,
@@ -550,5 +562,34 @@ describe('@helios/web UI components', () => {
     fireEvent.click(screen.getByTestId('visual-render-mode-toggle'));
     expect(screen.getByTestId('spaceengine-shader-canvas')).toBeInTheDocument();
     expect(screen.getByTestId('object-visual-preview')).toHaveTextContent('GAS GIANT GLSL');
+
+    // True 3D geometry & perspective camera projection tests
+    const sphereMesh = buildSphereMesh(8, 12);
+    expect(sphereMesh.vertexCount).toBe(9 * 13);
+    expect(sphereMesh.indexCount).toBe(8 * 12 * 6);
+    const ringMesh = buildRingMesh(0.45, 1.0, 24);
+    expect(ringMesh.vertexCount).toBe(25 * 2);
+    const earthZero = geoToEarth3d(0, 0, 0);
+    expect(earthZero[0]).toBeCloseTo(EARTH_3D_RADIUS, 4);
+    const iss3d = geoToEarth3d(0, 0, 420);
+    expect(iss3d[0]).toBeGreaterThan(EARTH_3D_RADIUS);
+
+    const eye = computeOrbitCameraEye([0, 0, 0], 0, 0, 100);
+    expect(eye[0]).toBeCloseTo(100, 4);
+    const viewProj = multiplyMat4(
+      perspectiveMat4(Math.PI / 3, 1.6, 0.25, 4000),
+      lookAtMat4(eye, [0, 0, 0], [0, 0, 1]),
+    );
+    const projectedCenter = projectWorldToScreen([0, 0, 0], viewProj, 1280, 800);
+    expect(projectedCenter.visible).toBe(true);
+    expect(projectedCenter.x).toBeCloseTo(640, 1);
+    expect(projectedCenter.y).toBeCloseTo(400, 1);
+
+    const inv = invertMat4(viewProj);
+    const prod = multiplyMat4(viewProj, inv);
+    expect(prod[0]).toBeCloseTo(1, 3);
+    expect(prod[5]).toBeCloseTo(1, 3);
+    expect(prod[10]).toBeCloseTo(1, 3);
+    expect(prod[15]).toBeCloseTo(1, 3);
   });
 });

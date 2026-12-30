@@ -12,6 +12,7 @@ test.describe('Helios Atlas Observatory E2E', () => {
     // Header & Viewport rendered
     await expect(page.getByText('Helios Atlas')).toBeVisible();
     await expect(page.getByTestId('space-viewport')).toBeVisible();
+    await expect(page.getByTestId('space-3d-canvas')).toBeVisible();
 
     // Default dossier for JWST loads from API with visual preview & live location telemetry
     const dossier = page.getByTestId('object-dossier');

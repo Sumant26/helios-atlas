@@ -12,8 +12,6 @@ export default defineConfig({
       output: {
         manualChunks: {
           'react-vendor': ['react', 'react-dom', 'zustand', '@tanstack/react-query'],
-          'deckgl-core': ['@deck.gl/core', '@deck.gl/react'],
-          'deckgl-layers': ['@deck.gl/layers'],
           'astro-core': ['@helios/astro-core'],
         },
       },

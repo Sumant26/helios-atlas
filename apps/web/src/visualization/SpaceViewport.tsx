@@ -1,15 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import DeckGL from '@deck.gl/react';
-import { _GlobeView as GlobeView, OrbitView, type Layer } from '@deck.gl/core';
-import {
-  BitmapLayer,
-  GeoJsonLayer,
-  PathLayer,
-  ScatterplotLayer,
-  SolidPolygonLayer,
-  TextLayer,
-} from '@deck.gl/layers';
 import { feature } from 'topojson-client';
 import type { Topology, GeometryCollection } from 'topojson-specification';
 import landTopoJson from 'world-atlas/land-110m.json';
@@ -21,16 +11,17 @@ import {
   buildEclipticPlanePoints,
   buildGalacticPlanePoints,
   buildSatelliteFootprintCircle,
-  buildTerminatorPolygon,
   compareSpaceObjects,
   computeAuroraOvalRings,
   computeHohmannTransfer,
   computeSolarEclipseShadowInfo,
+  computeSubsolarPoint,
   equatorialToCartesian,
   formatLightTimeFromKm,
   interpolateFlybyPositionLd,
   isSatelliteSunlitAt,
   propagateKeplerianAu,
+  propagateTleAt,
   sampleKeplerOrbitAu,
   sampleSatelliteGroundTrack,
   sampleSatelliteOrbit,
@@ -64,36 +55,177 @@ import {
   buildGalacticNebulaBand,
   buildMilkyWayDustSpine,
   buildSpectralStarfield,
-  buildStellarCoronaAndSpikes,
-  type CloudParticlePoint,
-  type DiffractionSpikeSegment,
-  type SpectralStarPoint,
+  isRelativisticBlackHole,
 } from './spaceEngineLayers.js';
+import {
+  EARTH_3D_RADIUS,
+  buildDeepSpaceSkyboxCanvas,
+  buildEarthTextureCanvas,
+  computeOrbitCameraEye,
+  geoToEarth3d,
+  projectWorldToScreen,
+  type Mat4,
+  type Vec3,
+} from './math3d.js';
+import {
+  SpaceEngine3dRenderer,
+  type SceneLine3d,
+  type ScenePointBatch3d,
+  type SceneSphere3d,
+} from './spaceEngine3dRenderer.js';
 
 const MAIN_ASTEROID_BELT_PTS = buildSolarBeltPoints(2.15, 3.25, 340, 11, 'schematic');
-const MAIN_ASTEROID_BELT_PTS_LINEAR = buildSolarBeltPoints(2.15, 3.25, 340, 11, 'true_proportions');
+const MAIN_ASTEROID_BELT_PTS_LINEAR = buildSolarBeltPoints(
+  2.15,
+  3.25,
+  340,
+  11,
+  'true_proportions',
+);
 const KUIPER_BELT_PTS = buildSolarBeltPoints(30.5, 48.0, 380, 29, 'schematic');
 const KUIPER_BELT_PTS_LINEAR = buildSolarBeltPoints(30.5, 48.0, 380, 29, 'true_proportions');
 const HELIOPAUSE_RING = buildCirclePath(Math.pow(121, 0.68) * 110, 128);
 const HELIOPAUSE_RING_LINEAR = buildCirclePath(121 * 42, 128);
 const LOCAL_GROUP_RING = buildCirclePath(Math.log10(1 + 1.5) * 90, 96);
 const VIRGO_SUPERCLUSTER_RING = buildCirclePath(Math.log10(1 + 16.5) * 90, 96);
-const SATURN_C_RING = buildCirclePath(3.2, 48);
-const SATURN_INNER_RING = buildCirclePath(3.9, 56);
-const SATURN_B_RING = buildCirclePath(4.7, 56);
-const SATURN_OUTER_RING = buildCirclePath(5.6, 64);
-const URANUS_RING = buildCirclePath(3.1, 40);
 
-function mapExoAuToScene(xAu: number, yAu: number, zAu: number): [number, number, number] {
+const SPECTRAL_STARFIELD_PTS = buildSpectralStarfield(600);
+const GALACTIC_NEBULA_BAND_PTS = buildGalacticNebulaBand(96);
+const MILKY_WAY_SPINE_PTS = buildMilkyWayDustSpine();
+
+function mapExoAuToScene(xAu: number, yAu: number, zAu: number): Vec3 {
   const r = Math.hypot(xAu, yAu, zAu);
   if (r < 1e-6) return [0, 0, 0];
   const mappedR = Math.log10(1 + r * 35) * 95;
   const s = mappedR / r;
   return [xAu * s, yAu * s, zAu * s];
 }
-const SPECTRAL_STARFIELD_PTS = buildSpectralStarfield(650);
-const GALACTIC_NEBULA_BAND_PTS = buildGalacticNebulaBand(140);
-const MILKY_WAY_SPINE_PTS = buildMilkyWayDustSpine();
+
+function seedFromId(id: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return ((h >>> 0) % 1000) / 100;
+}
+
+function getDefaultCameraForScale(scale: UniverseScale): {
+  target: Vec3;
+  yawDeg: number;
+  pitchDeg: number;
+  distance: number;
+} {
+  if (scale === 'earth_orbit') {
+    return { target: [0, 0, 0], yawDeg: 28, pitchDeg: 22, distance: 56 };
+  }
+  if (scale === 'solar_system') {
+    return { target: [0, 0, 0], yawDeg: -38, pitchDeg: 32, distance: 265 };
+  }
+  if (scale === 'interstellar') {
+    return { target: [0, 0, 0], yawDeg: -42, pitchDeg: 28, distance: 175 };
+  }
+  return { target: [0, 0, 0], yawDeg: -32, pitchDeg: 24, distance: 215 };
+}
+
+function get3dPlanetRadius(obj: SpaceObject, isSelected: boolean): number {
+  if (obj.id === 'sol') return 8.2;
+  if (obj.id === 'planet-jupiter') return 5.4;
+  if (obj.id === 'planet-saturn') return 4.6;
+  if (obj.id === 'planet-uranus') return 3.3;
+  if (obj.id === 'planet-neptune') return 3.2;
+  if (obj.id === 'planet-earth') return 2.8;
+  if (obj.id === 'planet-venus') return 2.6;
+  if (obj.id === 'planet-mars') return 2.1;
+  if (obj.id === 'planet-mercury') return 1.6;
+  if (obj.category === 'planet') return 2.8;
+  if (obj.category === 'dwarf_planet') return 1.5;
+  if (obj.category === 'moon') return isSelected ? 1.5 : 1.05;
+  if (obj.category === 'exoplanet') {
+    const rE = typeof obj.metrics.radiusEarth === 'number' ? obj.metrics.radiusEarth : 1.5;
+    return Math.max(1.5, Math.min(4.2, 1.4 + Math.sqrt(rE) * 0.75));
+  }
+  if (obj.category === 'star') return Math.max(1.3, Math.min(4.0, 3.0 - (obj.magnitude ?? 2) * 0.25));
+  if (obj.category === 'galaxy') return 2.8;
+  if (obj.category === 'deep_sky') return 2.1;
+  if (obj.category === 'satellite') return isSelected ? 0.65 : 0.36;
+  return isSelected ? 1.35 : 0.95;
+}
+
+function resolveBodyStyle(obj: SpaceObject): number {
+  const id = obj.id.toLowerCase();
+  if (id === 'planet-mercury' || id === 'dwarf-ceres' || id.includes('ceres')) return 0;
+  if (
+    id === 'moon-luna' ||
+    id.includes('callisto') ||
+    id.includes('rhea') ||
+    id.includes('mimas') ||
+    id.includes('phobos') ||
+    id.includes('deimos') ||
+    id.includes('charon')
+  ) {
+    return 1;
+  }
+  if (id === 'planet-venus') return 2;
+  if (id === 'planet-mars') return 3;
+  if (id === 'planet-jupiter') return 4;
+  if (id === 'planet-saturn') return 5;
+  if (id === 'planet-uranus') return 6;
+  if (id === 'planet-neptune') return 11;
+  if (
+    id.includes('europa') ||
+    id.includes('enceladus') ||
+    id.includes('triton') ||
+    id.includes('pluto') ||
+    id.includes('ganymede') ||
+    id.includes('miranda') ||
+    id.includes('haumea') ||
+    id.includes('makemake') ||
+    id.includes('eris')
+  ) {
+    return 7;
+  }
+  if (id.includes('moon-io')) return 8;
+  if (id.includes('titan')) return 9;
+  if (obj.category === 'asteroid' || obj.category === 'comet') return 0;
+  if (obj.category === 'exoplanet') {
+    const temp =
+      typeof obj.metrics.equilibriumTempK === 'number' ? obj.metrics.equilibriumTempK : 320;
+    if (temp >= 1400) return 8;
+    const rE = typeof obj.metrics.radiusEarth === 'number' ? obj.metrics.radiusEarth : 1.5;
+    if (rE >= 6.5) return 4;
+    if (rE >= 3.2) return 11;
+    return 10;
+  }
+  return 10;
+}
+
+function resolveAtmosphereProfile(
+  obj: SpaceObject,
+  rgb: [number, number, number],
+  isPlanetOrWorld: boolean,
+): { hasAtmosphere: boolean; atmosphereColor: [number, number, number] } {
+  const id = obj.id.toLowerCase();
+  if (id === 'planet-earth') return { hasAtmosphere: true, atmosphereColor: [72, 168, 255] };
+  if (id === 'planet-mars') return { hasAtmosphere: true, atmosphereColor: [216, 132, 92] };
+  if (id === 'planet-venus') return { hasAtmosphere: true, atmosphereColor: [244, 206, 138] };
+  if (id === 'planet-jupiter') return { hasAtmosphere: true, atmosphereColor: [224, 194, 154] };
+  if (id === 'planet-saturn') return { hasAtmosphere: true, atmosphereColor: [232, 210, 160] };
+  if (id === 'planet-uranus') return { hasAtmosphere: true, atmosphereColor: [142, 224, 236] };
+  if (id === 'planet-neptune') return { hasAtmosphere: true, atmosphereColor: [74, 148, 255] };
+  if (id.includes('titan')) return { hasAtmosphere: true, atmosphereColor: [242, 166, 72] };
+
+  if (
+    !isPlanetOrWorld ||
+    id === 'planet-mercury' ||
+    id === 'moon-luna' ||
+    obj.category === 'moon' ||
+    obj.category === 'dwarf_planet'
+  ) {
+    return { hasAtmosphere: false, atmosphereColor: rgb };
+  }
+  return { hasAtmosphere: true, atmosphereColor: rgb };
+}
 
 interface SpaceViewportProps {
   objects: SpaceObject[];
@@ -108,40 +240,33 @@ const WORLD_LAND_GEOJSON = (() => {
   return feature(topo, topo.objects.land);
 })();
 
-const GLOBE_OCEAN_POLYGON: Array<Array<[number, number]>> = [
-  [
-    [-180, -85],
-    [180, -85],
-    [180, 85],
-    [-180, 85],
-  ],
-];
-
-const INITIAL_ORBIT_VIEW_STATE = {
-  target: [0, 0, 0] as [number, number, number],
-  rotationX: 38,
-  rotationOrbit: -28,
-  zoom: 0.4,
-  minZoom: -3.5,
-  maxZoom: 8,
-};
-
-const INITIAL_GLOBE_VIEW_STATE = {
-  longitude: 20,
-  latitude: 18,
-  zoom: 0.85,
-  minZoom: 0.2,
-  maxZoom: 6,
-};
-
-function hasWebGLSupport(): boolean {
+function hasWebGL2Support(): boolean {
   if (typeof window === 'undefined' || typeof document === 'undefined') return false;
+  if (typeof navigator !== 'undefined' && navigator.userAgent.toLowerCase().includes('jsdom')) {
+    return false;
+  }
   try {
     const canvas = document.createElement('canvas');
-    return Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'));
+    return Boolean(canvas.getContext('webgl2'));
   } catch {
     return false;
   }
+}
+
+interface CameraState3d {
+  target: Vec3;
+  yawDeg: number;
+  pitchDeg: number;
+  distance: number;
+}
+
+interface ProjectedLabelItem {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  selected: boolean;
+  category: SpaceObject['category'];
 }
 
 export const SpaceViewport: React.FC<SpaceViewportProps> = ({
@@ -151,6 +276,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   telescopePointings = [],
   hudPortalEl,
 }) => {
+  const activeView = useUiStore((s) => s.activeView);
   const activeScale = useUiStore((s) => s.activeScale);
   const selectedObjectId = useUiStore((s) => s.selectedObjectId);
   const trackedObjectId = useUiStore((s) => s.trackedObjectId);
@@ -179,6 +305,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const exitSolarSystem = useUiStore((s) => s.exitSolarSystem);
   const focusZoomRequest = useUiStore((s) => s.focusZoomRequest);
   const setActiveScale = useUiStore((s) => s.setActiveScale);
+
   const constellationQuery = useSatelliteConstellation(
     activeScale === 'earth_orbit' ? activeConstellation : 'none',
   );
@@ -188,27 +315,50 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const activeCity = cities.find((c) => c.id === activeCityId) ?? cities[0];
 
   const [simTimeMs, setSimTimeMs] = useState(() => clockStore.getSnapshot().timeMs);
-  const [pulsePhase, setPulsePhase] = useState(0);
   const [liveMap, setLiveMap] = useState<Map<string, PropagatedBodyOutput>>(() => new Map());
   const [hoverInfo, setHoverInfo] = useState<{
     x: number;
     y: number;
     node: RenderedNode;
   } | null>(null);
-  const [fireballHover, setFireballHover] = useState<{
-    x: number;
-    y: number;
-    dateUtc: string;
-    impactEnergyKt: number;
-    velocityKmS?: number;
-  } | null>(null);
-  const [orbitViewState, setOrbitViewState] = useState(INITIAL_ORBIT_VIEW_STATE);
-  const [globeViewState, setGlobeViewState] = useState(INITIAL_GLOBE_VIEW_STATE);
+  const [projectedLabels, setProjectedLabels] = useState<ProjectedLabelItem[]>([]);
   const [earthTextureMode, setEarthTextureMode] = useState<'vector' | 'gibs'>('vector');
-  const [webglOk] = useState(() => hasWebGLSupport());
+  const [webglOk, setWebglOk] = useState(() => hasWebGL2Support());
+  const [isDragging, setIsDragging] = useState(false);
 
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const rendererRef = useRef<SpaceEngine3dRenderer | null>(null);
   const workerRef = useRef<Worker | null>(null);
   const reqIdRef = useRef(0);
+
+  // Smooth 3D perspective camera (current interpolated state vs desired goal state)
+  const cameraGoalRef = useRef<CameraState3d>(getDefaultCameraForScale(activeScale));
+  const cameraCurrRef = useRef<CameraState3d>(getDefaultCameraForScale(activeScale));
+  const latestViewProjRef = useRef<{
+    viewProj: Mat4;
+    width: number;
+    height: number;
+  } | null>(null);
+  const dragRef = useRef<{
+    active: boolean;
+    button: number;
+    shiftKey: boolean;
+    startX: number;
+    startY: number;
+    lastX: number;
+    lastY: number;
+    moved: boolean;
+  }>({
+    active: false,
+    button: 0,
+    shiftKey: false,
+    startX: 0,
+    startY: 0,
+    lastX: 0,
+    lastY: 0,
+    moved: false,
+  });
 
   // Off-thread batch propagation worker
   useEffect(() => {
@@ -238,19 +388,14 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     }
   }, []);
 
-  // Subscribe to simulation clock at ~10Hz for positions + ~12Hz pulse only when an object is selected
+  // Subscribe to simulation clock at ~12Hz for smooth 3D orbital animation
   useEffect(() => {
     let lastPosPush = 0;
-    let lastPulsePush = 0;
     return clockStore.subscribeTime((t) => {
       const now = performance.now();
-      if (now - lastPosPush >= 100) {
+      if (now - lastPosPush >= 80) {
         lastPosPush = now;
         setSimTimeMs(t);
-      }
-      if (now - lastPulsePush >= 80) {
-        lastPulsePush = now;
-        setPulsePhase((now % 1600) / 1600);
       }
     });
   }, []);
@@ -269,7 +414,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     return extras.length > 0 ? [...objects, ...extras] : objects;
   }, [objects, activeScale, activeConstellation, constellationQuery.data]);
 
-  // Initialize worker catalog once per objects update (avoids re-serializing TLE/Kepler arrays at 10Hz)
+  // Initialize worker catalog once per objects update
   useEffect(() => {
     const satellites = mergedObjects.flatMap((o) =>
       o.scale === 'earth_orbit' && o.tle ? [{ id: o.id, tle: o.tle }] : [],
@@ -282,12 +427,11 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     }
   }, [mergedObjects]);
 
-  // Propagate only the active scale's bodies off-thread
+  // Propagate only active scale bodies
   useEffect(() => {
     if (activeScale === 'interstellar' || activeScale === 'extragalactic') {
       return;
     }
-
     reqIdRef.current += 1;
     if (workerRef.current) {
       workerRef.current.postMessage({
@@ -367,7 +511,14 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       if (categoryFilter !== 'all' && o.category !== categoryFilter) return false;
       return true;
     });
-  }, [inFocusedExoSystem, focusedHostObj, focusedSystemPlanets, mergedObjects, activeScale, categoryFilter]);
+  }, [
+    inFocusedExoSystem,
+    focusedHostObj,
+    focusedSystemPlanets,
+    mergedObjects,
+    activeScale,
+    categoryFilter,
+  ]);
 
   const renderedNodes = useMemo<RenderedNode[]>(() => {
     const nodes: RenderedNode[] = [];
@@ -376,7 +527,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         id: focusedHostObj.id,
         object: focusedHostObj,
         scenePos: [0, 0, 0],
-        radiusPx: 13,
+        radiusPx: 14,
         color: [...hexToRgb(focusedHostObj.colorHex), 255],
       });
       for (const planet of focusedSystemPlanets) {
@@ -388,8 +539,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           id: planet.id,
           object: planet,
           scenePos: pos,
-          radiusPx: isSel ? 9.5 : 5.8,
-          color: [...hexToRgb(planet.colorHex), isSel ? 255 : 230],
+          radiusPx: isSel ? 10 : 6.5,
+          color: [...hexToRgb(planet.colorHex), isSel ? 255 : 235],
           speedKmS: k.speedKmS,
         });
       }
@@ -408,13 +559,45 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           id: solObj.id,
           object: solObj,
           scenePos: [0, 0, 0],
-          radiusPx: isSel ? 12 : 8.5,
+          radiusPx: isSel ? 12 : 9,
           color: [...hexToRgb(solObj.colorHex), 255],
         });
       }
     }
 
     for (const obj of visibleObjects) {
+      if (activeScale === 'earth_orbit') {
+        const cached = liveMap.get(obj.id);
+        let lonDeg = cached?.lonDeg;
+        let latDeg = cached?.latDeg;
+        let altKm = cached?.altKm;
+        let speedKmS = cached?.speedKmS;
+        if ((lonDeg === undefined || latDeg === undefined) && obj.tle) {
+          const sat = propagateTleAt(obj.tle, simTimeMs);
+          if (sat) {
+            lonDeg = sat.lonDeg;
+            latDeg = sat.latDeg;
+            altKm = sat.altKm;
+            speedKmS = sat.speedKmS;
+          }
+        }
+        if (lonDeg === undefined || latDeg === undefined) continue;
+        const pos3d = geoToEarth3d(lonDeg, latDeg, altKm ?? 420);
+        const isSel = obj.id === selectedObjectId;
+        nodes.push({
+          id: obj.id,
+          object: obj,
+          scenePos: pos3d,
+          radiusPx: isSel ? 8.5 : 5.5,
+          color: [...hexToRgb(obj.colorHex), isSel ? 255 : 235],
+          speedKmS,
+          lonDeg,
+          latDeg,
+          altKm,
+        });
+        continue;
+      }
+
       const traj =
         obj.id === selectedObjectId && obj.category !== 'moon' ? selectedTrajectory : undefined;
       const pos = computeObjectScenePosition(
@@ -434,26 +617,24 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         obj.id === 'sol'
           ? 13
           : obj.category === 'planet'
-            ? 6.5
+            ? 7
             : obj.category === 'moon'
-              ? 3.2
+              ? 3.8
               : obj.category === 'galaxy'
                 ? 8.5
                 : obj.category === 'deep_sky'
-                  ? 6.2
-                  : obj.category === 'spacecraft' || obj.category === 'satellite'
-                    ? 5.5
-                    : obj.category === 'star'
-                      ? Math.max(2.6, Math.min(7.5, 5.2 - (obj.magnitude ?? 3) * 0.45))
-                      : 4.5;
+                  ? 6.5
+                  : obj.category === 'star'
+                    ? Math.max(3, Math.min(7.5, 5.2 - (obj.magnitude ?? 3) * 0.45))
+                    : 5;
 
       const live = liveMap.get(obj.id);
       nodes.push({
         id: obj.id,
         object: obj,
         scenePos: pos,
-        radiusPx: isSelected ? baseRadius + 4 : baseRadius,
-        color: [...rgb, isSelected ? 255 : 230],
+        radiusPx: isSelected ? baseRadius + 3 : baseRadius,
+        color: [...rgb, isSelected ? 255 : 235],
         speedKmS: live?.speedKmS,
         lonDeg: live?.lonDeg,
         latDeg: live?.latDeg,
@@ -462,6 +643,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     }
     return nodes;
   }, [
+    inFocusedExoSystem,
+    focusedHostObj,
+    focusedSystemPlanets,
     visibleObjects,
     selectedObjectId,
     selectedTrajectory,
@@ -469,9 +653,6 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     activeScale,
     liveMap,
     objectsById,
-    inFocusedExoSystem,
-    focusedHostObj,
-    focusedSystemPlanets,
     categoryFilter,
     solarScaleMode,
   ]);
@@ -481,36 +662,41 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     [renderedNodes],
   );
 
-  // Camera lock onto tracked object
+  // Camera scale transitions
+  useEffect(() => {
+    cameraGoalRef.current = getDefaultCameraForScale(activeScale);
+  }, [activeScale]);
+
+  // Camera lock onto tracked object smoothly in 3D
   useEffect(() => {
     if (!trackedObjectId) return;
-    const targetNode = nodesById.get(trackedObjectId);
-    if (!targetNode) return;
-
-    if (activeScale === 'earth_orbit') {
-      setGlobeViewState((prev) => ({
-        ...prev,
-        longitude: targetNode.scenePos[0],
-        latitude: targetNode.scenePos[1],
-      }));
-    } else {
-      setOrbitViewState((prev) => ({
-        ...prev,
-        target: targetNode.scenePos,
-      }));
-    }
-  }, [trackedObjectId, activeScale, nodesById]);
+    const node = nodesById.get(trackedObjectId);
+    if (!node) return;
+    cameraGoalRef.current.target = [...node.scenePos];
+  }, [trackedObjectId, nodesById]);
 
   useEffect(() => {
-    if (activeScale === 'earth_orbit') {
-      setGlobeViewState(INITIAL_GLOBE_VIEW_STATE);
-    } else {
-      setOrbitViewState({
-        ...INITIAL_ORBIT_VIEW_STATE,
-        zoom: activeScale === 'solar_system' ? 0.15 : 1.1,
-      });
+    if (!focusZoomRequest || activeScale !== 'solar_system') return;
+    const node = nodesById.get(focusZoomRequest.id);
+    if (!node) return;
+    const dist = Math.max(14, 240 / Math.max(0.5, focusZoomRequest.zoom));
+    cameraGoalRef.current = {
+      ...cameraGoalRef.current,
+      target: [...node.scenePos],
+      distance: dist,
+    };
+  }, [focusZoomRequest, activeScale, nodesById]);
+
+  useEffect(() => {
+    if (inFocusedExoSystem) {
+      cameraGoalRef.current = {
+        target: [0, 0, 0],
+        yawDeg: -36,
+        pitchDeg: 26,
+        distance: 115,
+      };
     }
-  }, [activeScale]);
+  }, [inFocusedExoSystem, focusedSystemId]);
 
   useEffect(() => {
     if (!flybyEncounter || activeScale !== 'solar_system') return;
@@ -518,42 +704,19 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     const eState = earthObj?.kepler
       ? propagateKeplerianAu(earthObj.kepler, Date.parse(flybyEncounter.approachIso) || simTimeMs)
       : null;
-    const ePos: [number, number, number] = eState
+    const ePos: Vec3 = eState
       ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode)
       : [110, 0, 0];
-    setOrbitViewState((prev) => ({
-      ...prev,
+    cameraGoalRef.current = {
+      ...cameraGoalRef.current,
       target: ePos,
-      zoom: 2.3,
-    }));
+      distance: 46,
+    };
   }, [flybyEncounter, activeScale, objects, simTimeMs, solarScaleMode]);
 
-  useEffect(() => {
-    if (!focusZoomRequest || activeScale !== 'solar_system') return;
-    const node = nodesById.get(focusZoomRequest.id);
-    if (!node) return;
-    setOrbitViewState((prev) => ({
-      ...prev,
-      target: node.scenePos,
-      zoom: focusZoomRequest.zoom,
-    }));
-  }, [focusZoomRequest, activeScale, nodesById]);
-
-  useEffect(() => {
-    if (inFocusedExoSystem) {
-      setOrbitViewState({
-        ...INITIAL_ORBIT_VIEW_STATE,
-        target: [0, 0, 0],
-        zoom: 0.55,
-      });
-    }
-  }, [inFocusedExoSystem, focusedSystemId]);
-
-  // Quantized epochs for slow-changing background geometry (terminator, orbits, satellite trails)
   const slowEpochBucket = Math.floor(simTimeMs / 60_000);
   const trailEpochBucket = Math.floor(simTimeMs / 15_000);
 
-  // Geomagnetic Aurora Oval computed from live space weather Kp index
   const auroraOval = useMemo(() => {
     const maxKp = weather.reduce((acc, ev) => {
       if (typeof ev.kpIndex === 'number' && ev.kpIndex > acc) return ev.kpIndex;
@@ -575,702 +738,380 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     [slowEpochBucket],
   );
 
-  // Pre-cache closed Keplerian orbit paths independently of simTimeMs so scrubbing/playback never recomputes trig ellipses
-  const cachedSolarOrbitPaths = useMemo(() => {
-    if (!showOrbits || activeScale !== 'solar_system') return [];
-    const anchorMs = Date.UTC(2026, 0, 1);
-    return visibleObjects.flatMap((o) => {
-      if (!o.kepler || o.category === 'moon') return [];
-      const pts = sampleKeplerOrbitAu(o.kepler, anchorMs, 72).map((p) =>
-        mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
-      );
-      return [
-        {
-          id: o.id,
-          path: pts,
-          color: [...hexToRgb(o.colorHex), o.category === 'planet' ? 95 : 42] as [
-            number,
-            number,
-            number,
-            number,
-          ],
-        },
-      ];
-    });
-  }, [visibleObjects, showOrbits, activeScale, solarScaleMode]);
+  // Build static 3D geometry (starfield, nebulae, graticule, solar orbits, celestial cage)
+  const staticGeometry = useMemo<{
+    lines: SceneLine3d[];
+    pointBatches: ScenePointBatch3d[];
+  }>(() => {
+    const lines: SceneLine3d[] = [];
+    const pointBatches: ScenePointBatch3d[] = [];
 
-  // 1. STATIC / SLOW-CHANGING LAYERS (never rebuilt on animation ticks)
-  const staticBackgroundLayers = useMemo<Layer[]>(() => {
-    const result: Layer[] = [];
-
-    if (activeScale === 'earth_orbit') {
-      result.push(
-        new SolidPolygonLayer({
-          id: 'earth-sphere',
-          data: [GLOBE_OCEAN_POLYGON],
-          getPolygon: (d: Array<Array<[number, number]>>) => d,
-          getFillColor: [4, 7, 13, 255],
-          getLineColor: [24, 30, 42, 160],
-          stroked: true,
-        }),
-      );
-
-      if (earthTextureMode === 'gibs') {
-        const gibsDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-        const gibsUrl = `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=VIIRS_SNPP_CorrectedReflectance_TrueColor&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&TIME=${gibsDate}`;
-        result.push(
-          new BitmapLayer({
-            id: 'earth-nasa-gibs-viirs',
-            image: gibsUrl,
-            bounds: [-180, -89.9, 180, 89.9],
-            opacity: 0.78,
-            onError: () => setEarthTextureMode('vector'),
-          }),
-        );
+    if (graphicsPreset === 'cinematic') {
+      pointBatches.push({
+        additive: true,
+        points: SPECTRAL_STARFIELD_PTS.slice(0, 260).map((p) => ({
+          position: p.position,
+          sizePx: p.radiusPx * 1.4,
+          color: [
+            p.color[0],
+            p.color[1],
+            p.color[2],
+            Math.round(p.color[3] * 0.65),
+          ] as [number, number, number, number],
+        })),
+      });
+      if (activeScale === 'interstellar') {
+        pointBatches.push({
+          additive: true,
+          points: [...GALACTIC_NEBULA_BAND_PTS, ...MILKY_WAY_SPINE_PTS].map((p) => ({
+            position: p.position,
+            sizePx: p.radiusPx * 1.8,
+            color: [
+              p.color[0],
+              p.color[1],
+              p.color[2],
+              Math.round(p.color[3] * 0.55),
+            ] as [number, number, number, number],
+          })),
+        });
       }
-
-      result.push(
-        new GeoJsonLayer({
-          id: 'earth-land',
-          data: WORLD_LAND_GEOJSON as unknown as string,
-          filled: true,
-          stroked: true,
-          getFillColor: [18, 22, 30, 255],
-          getLineColor: [56, 189, 248, 85],
-          lineWidthMinPixels: 1,
-        }),
-      );
-
-      const graticule = buildEarthGraticulePaths();
-      result.push(
-        new PathLayer({
-          id: 'earth-graticule',
-          data: graticule,
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: (d: { isEquator: boolean }) =>
-            d.isEquator ? [34, 211, 238, 80] : [20, 24, 32, 130],
-          getWidth: (d: { isEquator: boolean }) => (d.isEquator ? 1.2 : 0.7),
-          widthUnits: 'pixels',
-        }),
-      );
-
-      const terminatorRing = buildTerminatorPolygon(slowEpochBucket * 60_000, 6);
-      result.push(
-        new SolidPolygonLayer({
-          id: 'earth-solar-terminator',
-          data: [[terminatorRing]],
-          getPolygon: (d: Array<Array<[number, number]>>) => d,
-          getFillColor: [0, 0, 0, 145],
-          stroked: false,
-        }),
-      );
-
-      result.push(
-        new PathLayer({
-          id: 'earth-aurora-oval',
-          data: [
-            { path: auroraOval.northernRing.map(([lon, lat]) => [lon, lat, 110_000]) },
-            { path: auroraOval.southernRing.map(([lon, lat]) => [lon, lat, 110_000]) },
-          ],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [52, 211, 153, 185],
-          getWidth: 2,
-          widthUnits: 'pixels',
-        }),
-      );
-
-      result.push(
-        new PathLayer({
-          id: 'earth-eclipse-track',
-          data: [{ path: eclipseShadow.eclipsePath.map(([lon, lat]) => [lon, lat, 6000]) }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [251, 146, 60, 155],
-          getWidth: 1.5,
-          widthUnits: 'pixels',
-        }),
-      );
-      result.push(
-        new PathLayer({
-          id: 'earth-eclipse-penumbra',
-          data: [{ path: eclipseShadow.penumbraRing.map(([lon, lat]) => [lon, lat, 8000]) }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [251, 146, 60, 140],
-          getWidth: 1.4,
-          widthUnits: 'pixels',
-        }),
-      );
-      result.push(
-        new PathLayer({
-          id: 'earth-eclipse-umbra',
-          data: [{ path: eclipseShadow.umbraRing.map(([lon, lat]) => [lon, lat, 12_000]) }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [244, 63, 94, 230],
-          getWidth: 2.4,
-          widthUnits: 'pixels',
-        }),
-      );
-
-      if (activeCity) {
-        const obsHorizon = buildSatelliteFootprintCircle(activeCity.lat, activeCity.lon, 420, 48).map(
-          ([lon, lat]) => [lon, lat, 4000] as [number, number, number],
-        );
-        result.push(
-          new PathLayer({
-            id: 'observer-city-horizon',
-            data: [{ path: obsHorizon }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [16, 185, 129, 130],
-            getWidth: 1.2,
-            widthUnits: 'pixels',
-          }),
-        );
-        result.push(
-          new ScatterplotLayer({
-            id: 'observer-city-pin',
-            data: [{ position: [activeCity.lon, activeCity.lat, 8000], label: activeCity.label }],
-            radiusUnits: 'pixels',
-            getPosition: (d: { position: [number, number, number] }) => d.position,
-            getRadius: 4.5,
-            getFillColor: [16, 185, 129, 255],
-            getLineColor: [255, 255, 255, 220],
-            getLineWidth: 1.2,
-            lineWidthUnits: 'pixels',
-            stroked: true,
-          }),
-        );
-      }
-      return result;
     }
 
-    // Distance rings
-    const rings =
-      activeScale === 'solar_system'
-        ? [1, 5.2, 10, 30, 100].map((au) => ({
-            path: buildCirclePath(
-              solarScaleMode === 'true_proportions' ? au * 42 : Math.pow(au, 0.68) * 110,
-            ),
-          }))
-        : activeScale === 'interstellar'
-          ? [5, 25, 100, 1000].map((pc) => ({
-              path: buildCirclePath(Math.log10(1 + pc) * 35),
-            }))
-          : [1, 10, 50, 200].map((mpc) => ({
-              path: buildCirclePath(Math.log10(1 + mpc) * 90),
-            }));
+    if (activeScale === 'earth_orbit') {
+      const grat = buildEarthGraticulePaths();
+      for (const g of grat) {
+        const pts3 = g.path.map(([lon, lat]) => geoToEarth3d(lon, lat, 40));
+        lines.push({
+          points: pts3,
+          color: g.isEquator ? [56, 189, 248, 36] : [56, 189, 248, 14],
+        });
+      }
+      lines.push({
+        points: auroraOval.northernRing.map(([lon, lat]) => geoToEarth3d(lon, lat, 120)),
+        color: [52, 211, 153, 195],
+      });
+      lines.push({
+        points: auroraOval.southernRing.map(([lon, lat]) => geoToEarth3d(lon, lat, 120)),
+        color: [52, 211, 153, 195],
+      });
+      lines.push({
+        points: eclipseShadow.eclipsePath.map(([lon, lat]) => geoToEarth3d(lon, lat, 25)),
+        color: [251, 146, 60, 165],
+      });
+      lines.push({
+        points: eclipseShadow.penumbraRing.map(([lon, lat]) => geoToEarth3d(lon, lat, 30)),
+        color: [251, 146, 60, 145],
+      });
+      lines.push({
+        points: eclipseShadow.umbraRing.map(([lon, lat]) => geoToEarth3d(lon, lat, 35)),
+        color: [244, 63, 94, 225],
+      });
+      if (activeCity) {
+        lines.push({
+          points: buildSatelliteFootprintCircle(activeCity.lat, activeCity.lon, 420, 48).map(
+            ([lon, lat]) => geoToEarth3d(lon, lat, 25),
+          ),
+          color: [16, 185, 129, 150],
+        });
+      }
+      return { lines, pointBatches };
+    }
 
-    result.push(
-      new PathLayer({
-        id: 'scale-rings',
-        data: rings,
-        getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-        getColor: [22, 26, 34, 150],
-        getWidth: 1,
-        widthUnits: 'pixels',
-      }),
-    );
+    // Distance Rings
+    const radii =
+      activeScale === 'solar_system'
+        ? [1, 5.2, 10, 30, 100].map((au) =>
+            solarScaleMode === 'true_proportions' ? au * 42 : Math.pow(au, 0.68) * 110,
+          )
+        : activeScale === 'interstellar'
+          ? [5, 25, 100, 1000].map((pc) => Math.log10(1 + pc) * 35)
+          : [1, 10, 50, 200].map((mpc) => Math.log10(1 + mpc) * 90);
+
+    for (const r of radii) {
+      lines.push({
+        points: buildCirclePath(r, 96),
+        color: [56, 78, 112, 36],
+      });
+    }
 
     if (activeScale === 'solar_system') {
-      const asteroidPts =
+      const astPts =
         solarScaleMode === 'true_proportions'
           ? MAIN_ASTEROID_BELT_PTS_LINEAR
           : MAIN_ASTEROID_BELT_PTS;
-      const kuiperPts =
+      const kpPts =
         solarScaleMode === 'true_proportions' ? KUIPER_BELT_PTS_LINEAR : KUIPER_BELT_PTS;
-      const heliopauseRing =
+      const hpRing =
         solarScaleMode === 'true_proportions' ? HELIOPAUSE_RING_LINEAR : HELIOPAUSE_RING;
-      result.push(
-        new ScatterplotLayer({
-          id: 'solar-asteroid-kuiper-belts',
-          data: [
-            ...asteroidPts.map((position) => ({ position, color: [148, 163, 184, 70] })),
-            ...kuiperPts.map((position) => ({ position, color: [125, 211, 252, 52] })),
-          ],
-          radiusUnits: 'pixels',
-          getPosition: (d: { position: [number, number, number] }) => d.position,
-          getRadius: 1.4,
-          getFillColor: (d: { color: [number, number, number, number] }) => d.color,
-          stroked: false,
-        }),
-      );
-      result.push(
-        new PathLayer({
-          id: 'solar-heliopause-boundary',
-          data: [{ path: heliopauseRing }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [167, 139, 250, 95],
-          getWidth: 1.4,
-          widthUnits: 'pixels',
-        }),
-      );
-    }
 
-    if (activeScale === 'solar_system' || activeScale === 'interstellar' || activeScale === 'extragalactic') {
-      if (graphicsPreset === 'cinematic') {
-        result.push(
-          new ScatterplotLayer({
-            id: 'spaceengine-spectral-starfield',
-            data: SPECTRAL_STARFIELD_PTS,
-            radiusUnits: 'pixels',
-            getPosition: (d: SpectralStarPoint) => d.position,
-            getRadius: (d: SpectralStarPoint) => d.radiusPx,
-            getFillColor: (d: SpectralStarPoint) => d.color,
-            stroked: false,
-          }),
-        );
-        result.push(
-          new ScatterplotLayer({
-            id: 'spaceengine-galactic-nebula-band',
-            data:
-              activeScale === 'interstellar'
-                ? [...GALACTIC_NEBULA_BAND_PTS, ...MILKY_WAY_SPINE_PTS]
-                : GALACTIC_NEBULA_BAND_PTS,
-            radiusUnits: 'pixels',
-            getPosition: (d: CloudParticlePoint) => d.position,
-            getRadius: (d: CloudParticlePoint) => d.radiusPx,
-            getFillColor: (d: CloudParticlePoint) => d.color,
-            stroked: false,
-          }),
-        );
+      pointBatches.push({
+        additive: false,
+        points: [
+          ...astPts.map((position) => ({
+            position,
+            sizePx: 1.9,
+            color: [164, 158, 148, 95] as [number, number, number, number],
+          })),
+          ...kpPts.map((position) => ({
+            position,
+            sizePx: 1.9,
+            color: [158, 195, 224, 72] as [number, number, number, number],
+          })),
+        ],
+      });
+      lines.push({ points: hpRing, color: [148, 163, 184, 48] });
+
+      if (showOrbits) {
+        const anchorMs = Date.UTC(2026, 0, 1);
+        for (const o of visibleObjects) {
+          if (!o.kepler || o.category === 'moon' || o.id === selectedObjectId) continue;
+          const pts = sampleKeplerOrbitAu(o.kepler, anchorMs, 72).map((p) =>
+            mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
+          );
+          const [r, g, b] = hexToRgb(o.colorHex);
+          lines.push({
+            points: pts,
+            color: [r, g, b, o.category === 'planet' ? 76 : 30],
+          });
+        }
       }
     }
 
     if (activeScale === 'extragalactic') {
-      result.push(
-        new PathLayer({
-          id: 'extragalactic-landmarks',
-          data: [
-            { path: LOCAL_GROUP_RING, color: [56, 189, 248, 95] as [number, number, number, number] },
-            { path: VIRGO_SUPERCLUSTER_RING, color: [251, 146, 60, 85] as [number, number, number, number] },
-          ],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: (d: { color: [number, number, number, number] }) => d.color,
-          getWidth: 1.4,
-          widthUnits: 'pixels',
-        }),
-      );
-    }
-
-    if (showOrbits && activeScale === 'solar_system' && cachedSolarOrbitPaths.length > 0) {
-      const orbitPaths = cachedSolarOrbitPaths.filter((p) => p.id !== selectedObjectId);
-      result.push(
-        new PathLayer({
-          id: 'ambient-orbits',
-          data: orbitPaths,
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: (d: { color: [number, number, number, number] }) => d.color,
-          getWidth: 1.1,
-          widthUnits: 'pixels',
-        }),
-      );
+      lines.push({ points: LOCAL_GROUP_RING, color: [56, 189, 248, 95] });
+      lines.push({ points: VIRGO_SUPERCLUSTER_RING, color: [251, 146, 60, 85] });
     }
 
     if (activeScale === 'interstellar') {
-      const constellationSegments: Array<{
-        path: Array<[number, number, number]>;
-        selected: boolean;
-      }> = CONSTELLATION_PAIRS.flatMap(([aId, bId]) => {
+      for (const [aId, bId] of CONSTELLATION_PAIRS) {
         const a = objectsById.get(aId);
         const b = objectsById.get(bId);
-        if (!a?.position || !b?.position) return [];
-        return [
-          {
-            selected: false,
-            path: [
-              mapDeepSpaceToScene(a.position.x, a.position.y, a.position.z, 'interstellar'),
-              mapDeepSpaceToScene(b.position.x, b.position.y, b.position.z, 'interstellar'),
-            ],
-          },
-        ];
-      });
+        if (!a?.position || !b?.position) continue;
+        lines.push({
+          points: [
+            mapDeepSpaceToScene(a.position.x, a.position.y, a.position.z, 'interstellar'),
+            mapDeepSpaceToScene(b.position.x, b.position.y, b.position.z, 'interstellar'),
+          ],
+          color: [56, 189, 248, 95],
+        });
+      }
 
-      const constellationStarNodes: Array<{
-        position: [number, number, number];
-        selected: boolean;
+      const conStars: Array<{
+        position: Vec3;
+        sizePx: number;
+        color: [number, number, number, number];
       }> = [];
-
       for (const con of CONSTELLATION_DEFINITIONS) {
-        const isSelectedCon = con.id === selectedObjectId;
-        const projectedStars = con.stars.map((s) => {
+        const isSel = con.id === selectedObjectId;
+        const proj = con.stars.map((s) => {
           const cart = equatorialToCartesian(s.raDeg, s.decDeg, con.distancePc);
           const scene = mapDeepSpaceToScene(cart.x, cart.y, cart.z, 'interstellar');
-          constellationStarNodes.push({ position: scene, selected: isSelectedCon });
+          conStars.push({
+            position: scene,
+            sizePx: isSel ? 5.5 : 3.2,
+            color: isSel ? [254, 240, 138, 245] : [224, 242, 254, 195],
+          });
           return scene;
         });
         for (const [idxA, idxB] of con.edges) {
-          const pA = projectedStars[idxA];
-          const pB = projectedStars[idxB];
+          const pA = proj[idxA];
+          const pB = proj[idxB];
           if (pA && pB) {
-            constellationSegments.push({
-              selected: isSelectedCon,
-              path: [pA, pB],
+            lines.push({
+              points: [pA, pB],
+              color: isSel ? [250, 204, 21, 215] : [56, 189, 248, 95],
             });
           }
         }
       }
-
-      if (constellationSegments.length > 0) {
-        result.push(
-          new PathLayer({
-            id: 'constellation-lines',
-            data: constellationSegments,
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: (d: { selected: boolean }) =>
-              d.selected ? [250, 204, 21, 210] : [56, 189, 248, 95],
-            getWidth: (d: { selected: boolean }) => (d.selected ? 2 : 1.1),
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-
-      if (constellationStarNodes.length > 0) {
-        result.push(
-          new ScatterplotLayer({
-            id: 'constellation-star-nodes',
-            data: constellationStarNodes,
-            radiusUnits: 'pixels',
-            getPosition: (d: { position: [number, number, number] }) => d.position,
-            getRadius: (d: { selected: boolean }) => (d.selected ? 3.2 : 1.8),
-            getFillColor: (d: { selected: boolean }) =>
-              d.selected ? [254, 240, 138, 255] : [224, 242, 254, 175],
-            stroked: false,
-          }),
-        );
+      if (conStars.length > 0) {
+        pointBatches.push({ additive: true, points: conStars });
       }
 
       if (showSkyGrid) {
-        const mwPts = buildGalacticPlanePoints(120, 96).map((p) =>
-          mapDeepSpaceToScene(p.x, p.y, p.z, 'interstellar'),
-        );
-        const eclipticPts = buildEclipticPlanePoints(120, 96).map((p) =>
-          mapDeepSpaceToScene(p.x, p.y, p.z, 'interstellar'),
-        );
-        const eqGridPaths: Array<{ path: Array<[number, number, number]> }> = [];
         for (let raH = 0; raH < 12; raH++) {
           const ra = raH * 15;
-          const meridian: Array<[number, number, number]> = [];
+          const meridian: Vec3[] = [];
           for (let dec = -80; dec <= 80; dec += 20) {
             const c = equatorialToCartesian(ra, dec, 140);
             meridian.push(mapDeepSpaceToScene(c.x, c.y, c.z, 'interstellar'));
           }
-          eqGridPaths.push({ path: meridian });
+          lines.push({ points: meridian, color: [56, 189, 248, 38] });
         }
-
-        const decCirclePaths: Array<{ path: Array<[number, number, number]>; isEquator: boolean }> =
-          [];
         for (const dec of [-60, -30, 0, 30, 60]) {
-          const ring: Array<[number, number, number]> = [];
+          const ring: Vec3[] = [];
           for (let ra = 0; ra <= 360; ra += 10) {
             const c = equatorialToCartesian(ra, dec, 140);
             ring.push(mapDeepSpaceToScene(c.x, c.y, c.z, 'interstellar'));
           }
-          decCirclePaths.push({ path: ring, isEquator: dec === 0 });
+          lines.push({
+            points: ring,
+            color: dec === 0 ? [34, 211, 238, 85] : [56, 189, 248, 34],
+          });
         }
-
-        result.push(
-          new PathLayer({
-            id: 'celestial-ra-grid',
-            data: eqGridPaths,
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [56, 189, 248, 34],
-            getWidth: 0.8,
-            widthUnits: 'pixels',
-          }),
-        );
-        result.push(
-          new PathLayer({
-            id: 'celestial-dec-circles',
-            data: decCirclePaths,
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: (d: { isEquator: boolean }) =>
-              d.isEquator ? [34, 211, 238, 72] : [56, 189, 248, 30],
-            getWidth: (d: { isEquator: boolean }) => (d.isEquator ? 1.2 : 0.7),
-            widthUnits: 'pixels',
-          }),
-        );
-        result.push(
-          new PathLayer({
-            id: 'celestial-ecliptic-line',
-            data: [{ path: eclipticPts }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [251, 191, 36, 125],
-            getWidth: 1.5,
-            widthUnits: 'pixels',
-          }),
-        );
-        result.push(
-          new PathLayer({
-            id: 'milky-way-galactic-plane',
-            data: [{ path: mwPts }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [167, 139, 250, 125],
-            getWidth: 2,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-    }
-
-    return result;
-  }, [
-    activeScale,
-    slowEpochBucket,
-    showOrbits,
-    cachedSolarOrbitPaths,
-    selectedObjectId,
-    objectsById,
-    auroraOval,
-    eclipseShadow,
-    showSkyGrid,
-    activeCity,
-    earthTextureMode,
-    solarScaleMode,
-    graphicsPreset,
-  ]);
-
-  // Satellite motion trails colored Gold when Sunlit vs Slate inside Earth's Shadow
-  const satelliteTrailLayer = useMemo<Layer | null>(() => {
-    if (activeScale !== 'earth_orbit' || !showOrbits) return null;
-    const anchorMs = trailEpochBucket * 15_000;
-    const trailTargets: SpaceObject[] = [];
-    let count = 0;
-    for (const o of visibleObjects) {
-      if (!o.tle) continue;
-      if (o.id === selectedObjectId || count < 8) {
-        trailTargets.push(o);
-        count += 1;
-      }
-    }
-
-    const satTrails = trailTargets.flatMap((o) => {
-      if (!o.tle) return [];
-      const pts = sampleSatelliteOrbit(o.tle, anchorMs, 24, 0, 2);
-      const segments: Array<{
-        path: Array<[number, number, number]>;
-        color: [number, number, number, number];
-      }> = [];
-      for (let i = 0; i < pts.length - 1; i++) {
-        const p1 = pts[i];
-        const p2 = pts[i + 1];
-        if (
-          !p1 ||
-          !p2 ||
-          p1.lonDeg === undefined ||
-          p1.latDeg === undefined ||
-          p2.lonDeg === undefined ||
-          p2.latDeg === undefined
-        ) {
-          continue;
-        }
-        // Skip antimeridian wrap seam
-        if (Math.abs(p2.lonDeg - p1.lonDeg) > 180) continue;
-        const sunlit = isSatelliteSunlitAt({ x: p1.x, y: p1.y, z: p1.z }, p1.timestampMs);
-        const alpha = o.id === selectedObjectId ? 235 : 130;
-        segments.push({
-          path: [
-            [p1.lonDeg, p1.latDeg, (p1.altKm ?? 420) * 1000],
-            [p2.lonDeg, p2.latDeg, (p2.altKm ?? 420) * 1000],
-          ],
-          color: sunlit ? [250, 204, 21, alpha] : [100, 116, 139, Math.round(alpha * 0.72)],
+        lines.push({
+          points: buildEclipticPlanePoints(120, 96).map((p) =>
+            mapDeepSpaceToScene(p.x, p.y, p.z, 'interstellar'),
+          ),
+          color: [251, 191, 36, 130],
+        });
+        lines.push({
+          points: buildGalacticPlanePoints(120, 96).map((p) =>
+            mapDeepSpaceToScene(p.x, p.y, p.z, 'interstellar'),
+          ),
+          color: [167, 139, 250, 130],
         });
       }
-      return segments;
-    });
-
-    return new PathLayer({
-      id: 'satellite-live-trails',
-      data: satTrails,
-      getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-      getColor: (d: { color: [number, number, number, number] }) => d.color,
-      getWidth: 2,
-      widthUnits: 'pixels',
-    });
-  }, [activeScale, showOrbits, trailEpochBucket, visibleObjects, selectedObjectId]);
-
-  // 2. DYNAMIC / HIGH-FREQUENCY LAYERS
-  const dynamicLayers = useMemo<Layer[]>(() => {
-    const result: Layer[] = [];
-
-    if (satelliteTrailLayer) {
-      result.push(satelliteTrailLayer);
     }
 
-    if (activeScale === 'earth_orbit' && showOrbits) {
-      // Selected satellite ground visibility footprint cone + nadir surface ground-track polyline
-      const selectedSat = selectedObjectId ? nodesById.get(selectedObjectId) : undefined;
-      if (
-        selectedSat &&
-        selectedSat.latDeg !== undefined &&
-        selectedSat.lonDeg !== undefined &&
-        selectedSat.altKm !== undefined
-      ) {
-        const footprint = buildSatelliteFootprintCircle(
-          selectedSat.latDeg,
-          selectedSat.lonDeg,
-          selectedSat.altKm,
-        ).map(([lon, lat]) => [lon, lat, 2000] as [number, number, number]);
+    return { lines, pointBatches };
+  }, [
+    activeScale,
+    graphicsPreset,
+    solarScaleMode,
+    showOrbits,
+    visibleObjects,
+    selectedObjectId,
+    objectsById,
+    showSkyGrid,
+    auroraOval,
+    eclipseShadow,
+    activeCity,
+  ]);
 
-        result.push(
-          new PathLayer({
-            id: 'satellite-footprint',
-            data: [{ path: footprint }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [34, 211, 238, 175],
-            getWidth: 1.5,
-            widthUnits: 'pixels',
-          }),
-        );
+  // Dynamic 3D scene spheres, lines, and point clouds
+  const dynamicSceneData = useMemo(() => {
+    const spheres: SceneSphere3d[] = [];
+    const dynamicLines: SceneLine3d[] = [];
+    const dynamicPoints: ScenePointBatch3d[] = [];
 
-        if (selectedSat.object.tle) {
-          const gtSamples = sampleSatelliteGroundTrack(
-            selectedSat.object.tle,
-            slowEpochBucket * 60_000,
-            20,
-            60,
-            2,
-          );
-          const gtSegments: Array<{ path: Array<[number, number, number]> }> = [];
-          for (let i = 0; i < gtSamples.length - 1; i++) {
-            const p1 = gtSamples[i];
-            const p2 = gtSamples[i + 1];
-            if (!p1 || !p2 || Math.abs(p2.lonDeg - p1.lonDeg) > 180) continue;
-            gtSegments.push({
-              path: [
-                [p1.lonDeg, p1.latDeg, 2500],
-                [p2.lonDeg, p2.latDeg, 2500],
+    if (activeScale === 'earth_orbit') {
+      spheres.push({
+        id: '__earth_globe__',
+        position: [0, 0, 0],
+        radius: EARTH_3D_RADIUS,
+        color: [38, 128, 224],
+        kind: 0,
+        isGasGiant: false,
+        hasAtmosphere: true,
+        atmosphereColor: [72, 168, 255],
+        seed: 1.0,
+        // Keep Earth locked in geodetic Earth-Fixed frame so satellites, ground footprints,
+        // aurora ovals, eclipse umbra, and solar terminator align to true lat/lon.
+        spinSpeed: 0,
+        halo: {
+          radius: EARTH_3D_RADIUS * 1.24,
+          color: [72, 168, 255],
+          alpha: 0.22,
+          spikes: false,
+        },
+      });
+
+      if (activeCity) {
+        spheres.push({
+          id: '__city_pin__',
+          position: geoToEarth3d(activeCity.lon, activeCity.lat, 20),
+          radius: 0.4,
+          color: [16, 185, 129],
+          kind: 4,
+          isGasGiant: false,
+          hasAtmosphere: false,
+          atmosphereColor: [16, 185, 129],
+          seed: 0,
+          spinSpeed: 0,
+        });
+      }
+
+      if (showOrbits) {
+        const anchorMs = trailEpochBucket * 15_000;
+        let count = 0;
+        for (const o of visibleObjects) {
+          if (!o.tle) continue;
+          if (o.id !== selectedObjectId && count >= 8) continue;
+          count += 1;
+          const pts = sampleSatelliteOrbit(o.tle, anchorMs, 24, 0, 2);
+          for (let i = 0; i < pts.length - 1; i++) {
+            const p1 = pts[i];
+            const p2 = pts[i + 1];
+            if (
+              !p1 ||
+              !p2 ||
+              p1.lonDeg === undefined ||
+              p1.latDeg === undefined ||
+              p2.lonDeg === undefined ||
+              p2.latDeg === undefined
+            ) {
+              continue;
+            }
+            const sunlit = isSatelliteSunlitAt({ x: p1.x, y: p1.y, z: p1.z }, p1.timestampMs);
+            const alpha = o.id === selectedObjectId ? 235 : 135;
+            dynamicLines.push({
+              points: [
+                geoToEarth3d(p1.lonDeg, p1.latDeg, p1.altKm ?? 420),
+                geoToEarth3d(p2.lonDeg, p2.latDeg, p2.altKm ?? 420),
               ],
+              color: sunlit ? [250, 204, 21, alpha] : [100, 116, 139, Math.round(alpha * 0.72)],
             });
           }
-          if (gtSegments.length > 0) {
-            result.push(
-              new PathLayer({
-                id: 'satellite-surface-groundtrack',
-                data: gtSegments,
-                getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-                getColor: [45, 212, 191, 210],
-                getWidth: 2,
-                widthUnits: 'pixels',
-              }),
+        }
+
+        const selSat = selectedObjectId ? nodesById.get(selectedObjectId) : undefined;
+        if (
+          selSat &&
+          selSat.latDeg !== undefined &&
+          selSat.lonDeg !== undefined &&
+          selSat.altKm !== undefined
+        ) {
+          dynamicLines.push({
+            points: buildSatelliteFootprintCircle(selSat.latDeg, selSat.lonDeg, selSat.altKm).map(
+              ([lon, lat]) => geoToEarth3d(lon, lat, 20),
+            ),
+            color: [34, 211, 238, 185],
+          });
+          if (selSat.object.tle) {
+            const gt = sampleSatelliteGroundTrack(
+              selSat.object.tle,
+              slowEpochBucket * 60_000,
+              20,
+              60,
+              2,
             );
+            dynamicLines.push({
+              points: gt.map((pt) => geoToEarth3d(pt.lonDeg, pt.latDeg, 24)),
+              color: [45, 212, 191, 210],
+            });
           }
         }
       }
-    }
 
-    if (activeScale === 'earth_orbit') {
-      // Live JPL CNEOS Atmospheric Fireballs / Bolides plotted on Earth
       const fireballs = fireballsQuery.data?.items ?? [];
       if (fireballs.length > 0) {
-        result.push(
-          new ScatterplotLayer({
-            id: 'cneos-fireball-markers',
-            data: fireballs.map((fb) => ({
-              position: [fb.lonDeg, fb.latDeg, 35_000] as [number, number, number],
-              radius: Math.max(4, Math.min(11, 4 + Math.log10(1 + fb.impactEnergyKt * 10) * 3.2)),
-              fb,
-            })),
-            pickable: true,
-            radiusUnits: 'pixels',
-            getPosition: (d: { position: [number, number, number] }) => d.position,
-            getRadius: (d: { radius: number }) => d.radius,
-            getFillColor: [251, 146, 60, 210],
-            getLineColor: [254, 240, 138, 255],
-            getLineWidth: 1.3,
-            lineWidthUnits: 'pixels',
-            stroked: true,
-            onHover: (info: {
-              object?: { fb: { dateUtc: string; impactEnergyKt: number; velocityKmS?: number } };
-              x: number;
-              y: number;
-            }) => {
-              if (info.object) {
-                setFireballHover({ x: info.x, y: info.y, ...info.object.fb });
-              } else {
-                setFireballHover(null);
-              }
-            },
-          }),
-        );
+        dynamicPoints.push({
+          additive: true,
+          points: fireballs.map((fb) => ({
+            position: geoToEarth3d(fb.lonDeg, fb.latDeg, 45),
+            sizePx: Math.max(6, Math.min(14, 6 + Math.log10(1 + fb.impactEnergyKt * 10) * 3.2)),
+            color: [251, 146, 60, 230],
+          })),
+        });
       }
     }
 
     if (inFocusedExoSystem) {
-      const exoOrbitPaths = focusedSystemPlanets.flatMap((planet) => {
-        if (!planet.kepler) return [];
+      for (const planet of focusedSystemPlanets) {
+        if (!planet.kepler) continue;
         const pts = sampleKeplerOrbitAu(planet.kepler, simTimeMs, 72).map((p) =>
           mapExoAuToScene(p.x, p.y, p.z),
         );
-        return [
-          {
-            path: pts,
-            color: [...hexToRgb(planet.colorHex), planet.id === selectedObjectId ? 230 : 120] as [
-              number,
-              number,
-              number,
-              number,
-            ],
-          },
-        ];
-      });
-      if (exoOrbitPaths.length > 0) {
-        result.push(
-          new PathLayer({
-            id: 'focused-exoplanet-orbits',
-            data: exoOrbitPaths,
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: (d: { color: [number, number, number, number] }) => d.color,
-            getWidth: 1.5,
-            widthUnits: 'pixels',
-          }),
-        );
+        const [r, g, b] = hexToRgb(planet.colorHex);
+        dynamicLines.push({
+          points: pts,
+          color: [r, g, b, planet.id === selectedObjectId ? 235 : 130],
+        });
       }
     }
 
     if (activeScale === 'solar_system') {
-      const saturnNode = nodesById.get('planet-saturn');
-      if (saturnNode) {
-        const [sx, sy, sz] = saturnNode.scenePos;
-        const ringBand = (ring: Array<[number, number, number]>) =>
-          ring.map(([dx, dy, dz]) => [sx + dx, sy + dy * 0.88, sz + dz + dx * 0.25] as [number, number, number]);
-        result.push(
-          new PathLayer({
-            id: 'saturn-rings',
-            data:
-              graphicsPreset === 'cinematic'
-                ? [
-                    { path: ringBand(SATURN_C_RING), color: [180, 165, 135, 85], width: 1.8 },
-                    { path: ringBand(SATURN_INNER_RING), color: [253, 224, 71, 155], width: 2.2 },
-                    { path: ringBand(SATURN_B_RING), color: [254, 240, 138, 175], width: 2.6 },
-                    { path: ringBand(SATURN_OUTER_RING), color: [226, 200, 150, 120], width: 1.7 },
-                  ]
-                : [
-                    { path: ringBand(SATURN_INNER_RING), color: [253, 224, 71, 130], width: 1.4 },
-                    { path: ringBand(SATURN_OUTER_RING), color: [253, 224, 71, 130], width: 1.4 },
-                  ],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: (d: { color: [number, number, number, number] }) => d.color,
-            getWidth: (d: { width: number }) => d.width,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-      const uranusNode = nodesById.get('planet-uranus');
-      if (uranusNode) {
-        const [ux, uy, uz] = uranusNode.scenePos;
-        result.push(
-          new PathLayer({
-            id: 'uranus-rings',
-            data: [
-              { path: URANUS_RING.map(([dx, dy, dz]) => [ux + dx * 0.15, uy + dy, uz + dz + dx * 0.95]) },
-            ],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [103, 232, 249, 115],
-            getWidth: 1.2,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-
-      // Render planetocentric moon orbit rings around the host planet when a moon or its host planet is selected
       const selectedObj = selectedObjectId ? objectsById.get(selectedObjectId) : undefined;
       const activeMoonParentId =
         selectedObj?.category === 'moon' ? selectedObj.parentId : selectedObj?.id;
@@ -1280,11 +1121,17 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           simTimeMs,
           liveMap,
           objectsById,
+          solarScaleMode,
         );
         if (parentScene) {
-          const moonRings = visibleObjects.flatMap((m) => {
-            if (m.category !== 'moon' || m.parentId !== activeMoonParentId || !m.kepler || m.id === selectedObjectId) {
-              return [];
+          for (const m of visibleObjects) {
+            if (
+              m.category !== 'moon' ||
+              m.parentId !== activeMoonParentId ||
+              !m.kepler ||
+              m.id === selectedObjectId
+            ) {
+              continue;
             }
             const pts = sampleKeplerOrbitAu(m.kepler, simTimeMs, 48).map((p) => {
               const off = mapMoonOffsetToScene(p.x, p.y, p.z);
@@ -1292,22 +1139,86 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 parentScene[0] + off[0],
                 parentScene[1] + off[1],
                 parentScene[2] + off[2],
-              ] as [number, number, number];
+              ] as Vec3;
             });
-            return [{ path: pts, color: [...hexToRgb(m.colorHex), 85] as [number, number, number, number] }];
-          });
-          if (moonRings.length > 0) {
-            result.push(
-              new PathLayer({
-                id: 'selected-host-moon-orbits',
-                data: moonRings,
-                getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-                getColor: (d: { color: [number, number, number, number] }) => d.color,
-                getWidth: 1,
-                widthUnits: 'pixels',
-              }),
-            );
+            const [r, g, b] = hexToRgb(m.colorHex);
+            dynamicLines.push({ points: pts, color: [r, g, b, 95] });
           }
+        }
+      }
+
+      if (activeHohmann) {
+        dynamicLines.push({
+          points: activeHohmann.pointsAu.map((p) =>
+            mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
+          ),
+          color: [250, 204, 21, 235],
+        });
+      }
+
+      if (flybyEncounter) {
+        const earthObj = objects.find((o) => o.id === 'planet-earth');
+        const eState = earthObj?.kepler ? propagateKeplerianAu(earthObj.kepler, simTimeMs) : null;
+        const ePos: Vec3 = eState
+          ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode)
+          : [110, 0, 0];
+        const ldUnitScale = 22;
+        const geoRadius = ldUnitScale * (42_164 / 384_400);
+        dynamicLines.push({
+          points: buildCirclePath(geoRadius).map(
+            ([dx, dy, dz]) => [ePos[0] + dx, ePos[1] + dy, ePos[2] + dz] as Vec3,
+          ),
+          color: [34, 211, 238, 220],
+        });
+        dynamicLines.push({
+          points: buildCirclePath(ldUnitScale).map(
+            ([dx, dy, dz]) => [ePos[0] + dx, ePos[1] + dy, ePos[2] + dz] as Vec3,
+          ),
+          color: [148, 163, 184, 155],
+        });
+        const flybyGeom = buildCloseFlybyEncounterPath(
+          flybyEncounter.missDistanceLd,
+          flybyEncounter.velocityKmS,
+          flybyEncounter.approachIso,
+        );
+        dynamicLines.push({
+          points: flybyGeom.pointsLd.map(
+            (p) =>
+              [
+                ePos[0] + p.x * ldUnitScale,
+                ePos[1] + p.y * ldUnitScale,
+                ePos[2] + p.z * ldUnitScale,
+              ] as Vec3,
+          ),
+          color: [244, 63, 94, 240],
+        });
+        const liveAst = interpolateFlybyPositionLd(flybyGeom, simTimeMs);
+        spheres.push({
+          id: '__flyby_ast__',
+          position: [
+            ePos[0] + liveAst.x * ldUnitScale,
+            ePos[1] + liveAst.y * ldUnitScale,
+            ePos[2] + liveAst.z * ldUnitScale,
+          ],
+          radius: 1.4,
+          color: [251, 113, 133],
+          kind: 4,
+          isGasGiant: false,
+          hasAtmosphere: false,
+          atmosphereColor: [251, 113, 133],
+          seed: 7.2,
+          spinSpeed: 0.4,
+        });
+      }
+
+      if (selectedObjectId && selectedObjectId !== 'planet-earth' && selectedObjectId !== 'sol') {
+        const targetNode = nodesById.get(selectedObjectId);
+        const earthNode = nodesById.get('planet-earth');
+        if (earthNode && targetNode) {
+          dynamicLines.push({
+            points: [earthNode.scenePos, targetNode.scenePos],
+            color: [250, 204, 21, 105],
+          });
         }
       }
     }
@@ -1331,437 +1242,646 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         moonParentScene,
         solarScaleMode,
       );
-
       if (past.length > 1) {
-        result.push(
-          new PathLayer({
-            id: 'selected-past-path',
-            data: [{ path: past }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [56, 189, 248, 225],
-            getWidth: 2.5,
-            widthUnits: 'pixels',
-          }),
-        );
+        dynamicLines.push({
+          points:
+            activeScale === 'earth_orbit'
+              ? past.map(([lon, lat, altM]) => geoToEarth3d(lon, lat, altM / 1000))
+              : past,
+          color: [56, 189, 248, 225],
+        });
       }
       if (future.length > 1) {
-        result.push(
-          new PathLayer({
-            id: 'selected-future-path',
-            data: [{ path: future }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [52, 211, 153, 210],
-            getWidth: 2.2,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-    }
-
-    if (
-      activeScale === 'solar_system' &&
-      selectedObjectId &&
-      selectedObjectId !== 'planet-earth' &&
-      selectedObjectId !== 'sol'
-    ) {
-      const targetNode = nodesById.get(selectedObjectId);
-      const earthLive = liveMap.get('planet-earth');
-      const earthObj = objectsById.get('planet-earth');
-      const ePos = earthLive
-        ? mapSolarAuToScene(earthLive.x, earthLive.y, earthLive.z, solarScaleMode)
-        : earthObj?.kepler
-          ? (() => {
-              const eState = propagateKeplerianAu(earthObj.kepler, simTimeMs);
-              return mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode);
-            })()
-          : null;
-      if (ePos && targetNode) {
-        result.push(
-          new PathLayer({
-            id: 'earth-target-range',
-            data: [{ path: [ePos, targetNode.scenePos] }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [250, 204, 21, 110],
-            getWidth: 1.2,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-    }
-
-    if (graphicsPreset === 'cinematic') {
-      const { halos, spikes } = buildStellarCoronaAndSpikes(renderedNodes);
-      const deepClouds =
-        activeScale === 'interstellar' || activeScale === 'extragalactic'
-          ? buildDeepSkyVolumetricClouds(renderedNodes)
-          : [];
-      const allHalos = deepClouds.length > 0 ? [...deepClouds, ...halos] : halos;
-      if (allHalos.length > 0) {
-        result.push(
-          new ScatterplotLayer({
-            id: 'spaceengine-bloom-coronas',
-            data: allHalos,
-            radiusUnits: 'pixels',
-            getPosition: (d: CloudParticlePoint) => d.position,
-            getRadius: (d: CloudParticlePoint) => d.radiusPx,
-            getFillColor: (d: CloudParticlePoint) => d.color,
-            stroked: false,
-            updateTriggers: {
-              getPosition: [simTimeMs, activeScale, solarScaleMode],
-            },
-          }),
-        );
-      }
-      const bhJets = activeScale === 'extragalactic' ? buildExtragalacticJetPaths(renderedNodes) : [];
-      const allSpikes = bhJets.length > 0 ? [...spikes, ...bhJets] : spikes;
-      if (allSpikes.length > 0) {
-        result.push(
-          new PathLayer({
-            id: 'spaceengine-diffraction-spikes',
-            data: allSpikes,
-            getPath: (d: DiffractionSpikeSegment) => d.path,
-            getColor: (d: DiffractionSpikeSegment) => d.color,
-            getWidth: 1.1,
-            widthUnits: 'pixels',
-          }),
-        );
-      }
-    }
-
-    result.push(
-      new ScatterplotLayer({
-        id: 'space-objects-scatter',
-        data: renderedNodes,
-        pickable: true,
-        radiusUnits: 'pixels',
-        getPosition: (d: RenderedNode) => d.scenePos,
-        getRadius: (d: RenderedNode) => d.radiusPx,
-        getFillColor: (d: RenderedNode) => d.color,
-        getLineColor: (d: RenderedNode) =>
-          d.id === selectedObjectId ? [255, 255, 255, 255] : [15, 23, 42, 200],
-        getLineWidth: (d: RenderedNode) => (d.id === selectedObjectId ? 2 : 1),
-        lineWidthUnits: 'pixels',
-        stroked: true,
-        onHover: (info: { object?: RenderedNode; x: number; y: number }) => {
-          if (info.object) {
-            setHoverInfo({ x: info.x, y: info.y, node: info.object });
-          } else {
-            setHoverInfo(null);
-          }
-        },
-        onClick: (info: { object?: RenderedNode }) => {
-          if (info.object) {
-            if (distanceMeasureMode && selectedObjectId && info.object.id !== selectedObjectId) {
-              setDistanceMeasureTargetId(info.object.id);
-            } else {
-              selectObject(info.object.id);
-            }
-          }
-        },
-        updateTriggers: {
-          getPosition: [simTimeMs, activeScale, selectedObjectId],
-          getRadius: [selectedObjectId],
-        },
-      }),
-    );
-
-    if (showLabels) {
-      const selectedObj = selectedObjectId ? objectsById.get(selectedObjectId) : undefined;
-      const activeMoonParentId =
-        selectedObj?.category === 'moon' ? selectedObj.parentId : selectedObj?.id;
-
-      // Avoid crowding labels on dim interstellar stars or unexpanded moons
-      const labeledNodes =
-        activeScale === 'interstellar'
-          ? renderedNodes.filter(
-              (n) =>
-                n.id === selectedObjectId ||
-                n.object.category !== 'star' ||
-                (n.object.magnitude ?? 5) < 1.5,
-            )
-          : activeScale === 'solar_system'
-            ? renderedNodes.filter(
-                (n) =>
-                  n.object.category !== 'moon' ||
-                  n.id === selectedObjectId ||
-                  n.object.parentId === activeMoonParentId,
-              )
-            : renderedNodes;
-
-      result.push(
-        new TextLayer({
-          id: 'space-objects-labels',
-          data: labeledNodes,
-          getPosition: (d: RenderedNode) => d.scenePos,
-          getText: (d: RenderedNode) => d.object.name.replace(/\s*\(.*?\)\s*/g, ''),
-          getSize: 10.5,
-          getColor: (d: RenderedNode) =>
-            d.id === selectedObjectId ? [248, 250, 252, 255] : [148, 163, 184, 210],
-          getPixelOffset: [0, -13],
-          fontFamily: "'IBM Plex Sans', Inter, system-ui, sans-serif",
-          fontWeight: 600,
-          billboard: true,
-          updateTriggers: {
-            getPosition: [simTimeMs, activeScale, selectedObjectId],
-            getColor: [selectedObjectId],
-          },
-        }),
-      );
-    }
-
-    if (activeScale === 'interstellar' || activeScale === 'extragalactic') {
-      const rays = telescopePointings
-        .filter((tp) => tp.scale === activeScale)
-        .map((tp) => {
-          const matchedTarget = tp.targetObjectId
-            ? objectsById.get(tp.targetObjectId)
-            : undefined;
-          const pos =
-            matchedTarget?.position ??
-            equatorialToCartesian(tp.raDeg, tp.decDeg, activeScale === 'interstellar' ? 120 : 12);
-          const endScene = mapDeepSpaceToScene(pos.x, pos.y, pos.z, activeScale);
-          return {
-            label: `${tp.telescopeId === 'probe-jwst' ? 'JWST' : 'HST'} → ${tp.constellation}`,
-            path: [[0, 0, 0] as [number, number, number], endScene],
-            endScene,
-          };
+        dynamicLines.push({
+          points:
+            activeScale === 'earth_orbit'
+              ? future.map(([lon, lat, altM]) => geoToEarth3d(lon, lat, altM / 1000))
+              : future,
+          color: [52, 211, 153, 210],
         });
-
-      if (rays.length > 0) {
-        result.push(
-          new PathLayer({
-            id: 'telescope-pointing-rays',
-            data: rays,
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [232, 121, 249, 195],
-            getWidth: 2,
-            widthUnits: 'pixels',
-          }),
-        );
-        result.push(
-          new TextLayer({
-            id: 'telescope-pointing-labels',
-            data: rays,
-            getPosition: (d: { endScene: [number, number, number] }) => d.endScene,
-            getText: (d: { label: string }) => d.label,
-            getSize: 10,
-            getColor: [240, 171, 252, 235],
-            getPixelOffset: [0, 12],
-            fontFamily: "'JetBrains Mono', monospace",
-            billboard: true,
-          }),
-        );
       }
     }
 
-    if (activeHohmann) {
-      const arcScene = activeHohmann.pointsAu.map((p) =>
-        mapSolarAuToScene(p.x, p.y, p.z, solarScaleMode),
-      );
-      result.push(
-        new PathLayer({
-          id: 'hohmann-transfer-arc',
-          data: [{ path: arcScene }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [250, 204, 21, 235],
-          getWidth: 2.6,
-          widthUnits: 'pixels',
-        }),
-      );
-    }
-
-    if (activeScale === 'solar_system' && flybyEncounter) {
-      const earthObj = objects.find((o) => o.id === 'planet-earth');
-      const eState = earthObj?.kepler ? propagateKeplerianAu(earthObj.kepler, simTimeMs) : null;
-      const ePos: [number, number, number] = eState
-        ? mapSolarAuToScene(eState.xAu, eState.yAu, eState.zAu, solarScaleMode)
-        : [110, 0, 0];
-      const ldUnitScale = 22;
-      const geoRadius = ldUnitScale * (42_164 / 384_400);
-      const geoRing = buildCirclePath(geoRadius).map(
-        ([dx, dy, dz]) => [ePos[0] + dx, ePos[1] + dy, ePos[2] + dz] as [number, number, number],
-      );
-      const lunarRing = buildCirclePath(ldUnitScale).map(
-        ([dx, dy, dz]) => [ePos[0] + dx, ePos[1] + dy, ePos[2] + dz] as [number, number, number],
-      );
-      const flybyGeom = buildCloseFlybyEncounterPath(
-        flybyEncounter.missDistanceLd,
-        flybyEncounter.velocityKmS,
-        flybyEncounter.approachIso,
-      );
-      const flybyScene = flybyGeom.pointsLd.map(
-        (p) =>
-          [
-            ePos[0] + p.x * ldUnitScale,
-            ePos[1] + p.y * ldUnitScale,
-            ePos[2] + p.z * ldUnitScale,
-          ] as [number, number, number],
-      );
-      const liveAst = interpolateFlybyPositionLd(flybyGeom, simTimeMs);
-      const astPos: [number, number, number] = [
-        ePos[0] + liveAst.x * ldUnitScale,
-        ePos[1] + liveAst.y * ldUnitScale,
-        ePos[2] + liveAst.z * ldUnitScale,
-      ];
-
-      result.push(
-        new PathLayer({
-          id: 'flyby-geo-ring',
-          data: [{ path: geoRing }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [34, 211, 238, 220],
-          getWidth: 1.8,
-          widthUnits: 'pixels',
-        }),
-      );
-      result.push(
-        new PathLayer({
-          id: 'flyby-lunar-orbit-ring',
-          data: [{ path: lunarRing }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [148, 163, 184, 150],
-          getWidth: 1.2,
-          widthUnits: 'pixels',
-        }),
-      );
-      result.push(
-        new PathLayer({
-          id: 'flyby-encounter-arc',
-          data: [{ path: flybyScene }],
-          getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-          getColor: [244, 63, 94, 240],
-          getWidth: 2.6,
-          widthUnits: 'pixels',
-        }),
-      );
-      result.push(
-        new ScatterplotLayer({
-          id: 'flyby-asteroid-marker',
-          data: [{ position: astPos }],
-          radiusUnits: 'pixels',
-          getPosition: (d: { position: [number, number, number] }) => d.position,
-          getRadius: 6,
-          getFillColor: [251, 113, 133, 255],
-          getLineColor: [255, 255, 255, 255],
-          getLineWidth: 1.5,
-          lineWidthUnits: 'pixels',
-          stroked: true,
-        }),
-      );
+    if (activeScale === 'interstellar' && telescopePointings.length > 0) {
+      for (const p of telescopePointings) {
+        const vec = equatorialToCartesian(p.raDeg, p.decDeg, 85);
+        dynamicLines.push({
+          points: [[0, 0, 0], mapDeepSpaceToScene(vec.x, vec.y, vec.z, 'interstellar')],
+          color: [232, 121, 249, 200],
+        });
+      }
     }
 
     if (distanceMeasureMode && selectedObjectId && distanceMeasureTargetId) {
       const nodeA = nodesById.get(selectedObjectId);
       const nodeB = nodesById.get(distanceMeasureTargetId);
       if (nodeA && nodeB && nodeA.id !== nodeB.id) {
-        result.push(
-          new PathLayer({
-            id: 'distance-meter-ruler',
-            data: [{ path: [nodeA.scenePos, nodeB.scenePos] }],
-            getPath: (d: { path: Array<[number, number, number]> }) => d.path,
-            getColor: [34, 211, 238, 240],
-            getWidth: 2.5,
-            widthUnits: 'pixels',
-          }),
-        );
+        dynamicLines.push({
+          points: [nodeA.scenePos, nodeB.scenePos],
+          color: [34, 211, 238, 245],
+        });
       }
     }
 
-    return result;
+    // Add 3D Shaded Spheres for every visible object
+    for (const node of renderedNodes) {
+      const obj = node.object;
+      const isSel = obj.id === selectedObjectId;
+      // In overview Interstellar view, skip redundant overlapping exoplanet spheres stacked on host stars
+      if (activeScale === 'interstellar' && !inFocusedExoSystem && obj.category === 'exoplanet' && !isSel) {
+        continue;
+      }
+      const rgb = hexToRgb(obj.colorHex);
+      const bh = isRelativisticBlackHole(obj);
+      const radius3d = get3dPlanetRadius(obj, isSel);
+      const isStar = obj.category === 'star' || obj.id === 'sol';
+      const isPlanetOrWorld =
+        obj.category === 'planet' ||
+        obj.category === 'dwarf_planet' ||
+        obj.category === 'moon' ||
+        obj.category === 'exoplanet';
+      const isGasGiant =
+        obj.id === 'planet-jupiter' ||
+        obj.id === 'planet-saturn' ||
+        obj.id === 'planet-uranus' ||
+        obj.id === 'planet-neptune' ||
+        (obj.category === 'exoplanet' &&
+          typeof obj.metrics.radiusEarth === 'number' &&
+          obj.metrics.radiusEarth >= 3.2);
+
+      const isGalaxy = obj.category === 'galaxy';
+      const isEllipticalGalaxy =
+        isGalaxy && /elliptical|m87|ic 1101|ngc 4889/i.test(`${obj.name} ${obj.summary}`);
+      const kind: SceneSphere3d['kind'] = bh
+        ? 3
+        : isGalaxy
+          ? 5
+          : obj.id === 'planet-earth'
+            ? 0
+            : isStar
+              ? 2
+              : isPlanetOrWorld
+                ? 1
+                : 4;
+
+      const bodyStyle = resolveBodyStyle(obj);
+      const { hasAtmosphere, atmosphereColor } = resolveAtmosphereProfile(
+        obj,
+        rgb,
+        isPlanetOrWorld,
+      );
+
+      const ring: SceneSphere3d['ring'] | undefined = bh
+        ? {
+            innerRadius: radius3d * 1.38,
+            outerRadius: radius3d * 4.8,
+            tiltXRad: 0.48,
+            tiltYRad: 0.16,
+            color: [255, 165, 80],
+            isAccretionDisk: true,
+          }
+        : obj.id === 'planet-saturn'
+          ? {
+              innerRadius: radius3d * 1.24,
+              outerRadius: radius3d * 2.45,
+              tiltXRad: 0.466,
+              tiltYRad: 0.12,
+              color: [232, 214, 178],
+              isAccretionDisk: false,
+            }
+          : obj.id === 'planet-uranus'
+            ? {
+                innerRadius: radius3d * 1.38,
+                outerRadius: radius3d * 1.98,
+                tiltXRad: 0.18,
+                tiltYRad: 1.43,
+                color: [164, 212, 224],
+                isAccretionDisk: false,
+              }
+            : isGalaxy
+              ? {
+                  innerRadius: radius3d * 0.05,
+                  outerRadius: radius3d * 4.2,
+                  tiltXRad: 0.45 + (seedFromId(obj.id) % 0.85),
+                  tiltYRad: (seedFromId(`${obj.id}-y`) % 0.7) - 0.35,
+                  color: rgb,
+                  isAccretionDisk: false,
+                  isGalaxyDisk: true,
+                  isEllipticalGalaxy,
+                }
+              : undefined;
+
+      const halo: SceneSphere3d['halo'] | undefined =
+        graphicsPreset !== 'cinematic'
+          ? undefined
+          : isStar
+            ? {
+                radius: radius3d * (obj.id === 'sol' ? 3.8 : 3.0),
+                color: rgb,
+                alpha: obj.id === 'sol' ? 0.78 : 0.62,
+                spikes: obj.id === 'sol' || (obj.magnitude ?? 4) < 0.8 || radius3d >= 2.5,
+              }
+            : bh
+              ? {
+                  radius: radius3d * 4.2,
+                  color: [255, 175, 95],
+                  alpha: 0.85,
+                  spikes: false,
+                  isGravitationalLens: true,
+                }
+              : isGalaxy
+                ? {
+                    radius: radius3d * 1.7,
+                    color: [255, 226, 178],
+                    alpha: 0.38,
+                    spikes: false,
+                  }
+                : obj.category === 'deep_sky'
+                  ? {
+                      radius: radius3d * 2.5,
+                      color: rgb,
+                      alpha: 0.36,
+                      spikes: false,
+                    }
+                  : undefined;
+
+      const spinSpeed =
+        obj.id === 'planet-venus'
+          ? -0.015 // Slow retrograde rotation
+          : obj.id === 'planet-uranus'
+            ? -0.14 // Extreme tilt retrograde rotation
+            : obj.id === 'comet-halley' || obj.id === 'moon-triton'
+              ? -0.12 // Retrograde orbital/spin direction
+              : obj.id === 'planet-jupiter'
+                ? 0.24
+                : obj.id === 'planet-saturn'
+                  ? 0.21
+                  : obj.id === 'planet-neptune'
+                    ? 0.17
+                    : obj.id === 'planet-mercury' || obj.id === 'moon-luna'
+                      ? 0.025
+                      : isStar
+                        ? 0.04
+                        : isPlanetOrWorld
+                          ? 0.11
+                          : 0.02;
+
+      spheres.push({
+        id: obj.id,
+        position: node.scenePos,
+        radius: radius3d,
+        color: rgb,
+        kind,
+        bodyStyle,
+        isGasGiant,
+        hasAtmosphere,
+        atmosphereColor,
+        seed: seedFromId(obj.id),
+        spinSpeed,
+        ring,
+        halo,
+      });
+    }
+
+    if (
+      graphicsPreset === 'cinematic' &&
+      (activeScale === 'interstellar' || activeScale === 'extragalactic')
+    ) {
+      const clouds = buildDeepSkyVolumetricClouds(renderedNodes);
+      if (clouds.length > 0) {
+        dynamicPoints.push({
+          additive: true,
+          points: clouds.map((c) => ({
+            position: c.position,
+            sizePx: c.radiusPx * 2.1,
+            color: c.color,
+          })),
+        });
+      }
+      if (activeScale === 'extragalactic') {
+        for (const jet of buildExtragalacticJetPaths(renderedNodes)) {
+          dynamicLines.push({ points: jet.path, color: jet.color });
+        }
+      }
+    }
+
+    const subsolar = computeSubsolarPoint(slowEpochBucket * 60_000);
+    const sunPt3d = geoToEarth3d(subsolar.lonDeg, subsolar.latDeg, 0);
+    const sLen = Math.hypot(sunPt3d[0], sunPt3d[1], sunPt3d[2]) || 1;
+
+    return {
+      spheres,
+      dynamicLines,
+      dynamicPoints,
+      lightOrigin: [0, 0, 0] as Vec3,
+      lightIsDirectional: activeScale === 'earth_orbit',
+      sunDirection: [sunPt3d[0] / sLen, sunPt3d[1] / sLen, sunPt3d[2] / sLen] as Vec3,
+      cinematic: graphicsPreset === 'cinematic',
+    };
   }, [
     activeScale,
-    objects,
-    objectsById,
-    nodesById,
-    liveMap,
+    activeCity,
     showOrbits,
-    showLabels,
-    satelliteTrailLayer,
-    selectedObjectId,
-    selectedTrajectory,
-    simTimeMs,
-    renderedNodes,
-    selectObject,
-    telescopePointings,
-    activeHohmann,
-    flybyEncounter,
+    trailEpochBucket,
     slowEpochBucket,
+    visibleObjects,
+    selectedObjectId,
+    nodesById,
     fireballsQuery.data,
     inFocusedExoSystem,
     focusedSystemPlanets,
+    simTimeMs,
+    objectsById,
+    liveMap,
     solarScaleMode,
-    graphicsPreset,
+    activeHohmann,
+    flybyEncounter,
+    objects,
+    selectedTrajectory,
+    telescopePointings,
     distanceMeasureMode,
     distanceMeasureTargetId,
-    setDistanceMeasureTargetId,
+    renderedNodes,
+    graphicsPreset,
   ]);
 
-  // 3. ISOLATED PULSE LAYERS (only these layers update on pulsePhase ticks)
-  const pulseLayers = useMemo<Layer[]>(() => {
-    const result: Layer[] = [];
-    if (activeScale === 'solar_system') {
-      const hasSolarStorm = weather.some((w) => w.eventType === 'CME' || w.eventType === 'FLR');
-      if (hasSolarStorm) {
-        const cmeRadius = 12 + pulsePhase * 98;
-        const cmeAlpha = Math.round((1 - pulsePhase) * 145);
-        result.push(
-          new ScatterplotLayer({
-            id: 'donki-cme-shockwave',
-            data: [{ position: [0, 0, 0] as [number, number, number] }],
-            radiusUnits: 'pixels',
-            getPosition: (d: { position: [number, number, number] }) => d.position,
-            getRadius: cmeRadius,
-            getFillColor: [0, 0, 0, 0],
-            getLineColor: [251, 146, 60, cmeAlpha],
-            getLineWidth: 1.6,
-            lineWidthUnits: 'pixels',
-            stroked: true,
-            filled: false,
-            updateTriggers: { getRadius: [pulsePhase], getLineColor: [pulsePhase] },
-          }),
-        );
+  const dynamicSceneRef = useRef(dynamicSceneData);
+  dynamicSceneRef.current = dynamicSceneData;
+  const renderedNodesRef = useRef(renderedNodes);
+  renderedNodesRef.current = renderedNodes;
+  const sceneDirtyRef = useRef(true);
+  useEffect(() => {
+    sceneDirtyRef.current = true;
+  }, [
+    activeView,
+    activeScale,
+    selectedObjectId,
+    solarScaleMode,
+    graphicsPreset,
+    showOrbits,
+    showSkyGrid,
+    inFocusedExoSystem,
+    earthTextureMode,
+    staticGeometry,
+  ]);
+  const lastLabelSigRef = useRef('');
+  const labelMetaRef = useRef({
+    activeView,
+    activeScale,
+    selectedObjectId,
+    showLabels,
+    objectsById,
+    hudPortalEl,
+    graphicsPreset,
+  });
+  labelMetaRef.current = {
+    activeView,
+    activeScale,
+    selectedObjectId,
+    showLabels,
+    objectsById,
+    hudPortalEl,
+    graphicsPreset,
+  };
+
+  // Initialize WebGL2 True 3D SpaceEngine Renderer
+  useEffect(() => {
+    const canvas = canvasRef.current;
+    if (!canvas || !webglOk) return;
+
+    let renderer: SpaceEngine3dRenderer | null = null;
+    try {
+      const earthCanvas = buildEarthTextureCanvas(WORLD_LAND_GEOJSON);
+      const skyCanvas = buildDeepSpaceSkyboxCanvas();
+      renderer = new SpaceEngine3dRenderer(canvas, earthCanvas, skyCanvas);
+      rendererRef.current = renderer;
+    } catch {
+      setWebglOk(false);
+      return;
+    }
+
+    const startMs = performance.now();
+    let rafId = 0;
+    let lastLabelSync = 0;
+    let lastRenderMs = 0;
+
+    const frame = (nowMs: number) => {
+      const host = containerRef.current;
+      if (host && renderer) {
+        const meta = labelMetaRef.current;
+        const goal = cameraGoalRef.current;
+        const curr = cameraCurrRef.current;
+        const cameraMoving =
+          Math.abs(goal.target[0] - curr.target[0]) > 0.02 ||
+          Math.abs(goal.target[1] - curr.target[1]) > 0.02 ||
+          Math.abs(goal.target[2] - curr.target[2]) > 0.02 ||
+          Math.abs(goal.yawDeg - curr.yawDeg) > 0.02 ||
+          Math.abs(goal.pitchDeg - curr.pitchDeg) > 0.02 ||
+          Math.abs(goal.distance - curr.distance) > 0.05;
+
+        // Throttle background rendering when a fullscreen module hides the 3D canvas
+        // or when the scene & camera are settled so UI interactions stay snappy.
+        const isAtlas = meta.activeView === 'atlas';
+        const minIntervalMs = !isAtlas
+          ? 250
+          : dragRef.current.active || cameraMoving
+            ? 20
+            : sceneDirtyRef.current
+              ? 0
+              : 100;
+
+        if (
+          lastRenderMs === 0 ||
+          (isAtlas && sceneDirtyRef.current) ||
+          nowMs - lastRenderMs >= minIntervalMs
+        ) {
+          const prevRenderMs = lastRenderMs;
+          lastRenderMs = nowMs;
+          sceneDirtyRef.current = false;
+
+          const rect = host.getBoundingClientRect();
+          const w = Math.max(1, Math.floor(rect.width));
+          const h = Math.max(1, Math.floor(rect.height));
+          const dpr = Math.min(1.5, window.devicePixelRatio || 1);
+          const backingW = Math.floor(w * dpr);
+          const backingH = Math.floor(h * dpr);
+          if (canvas.width !== backingW || canvas.height !== backingH) {
+            canvas.width = backingW;
+            canvas.height = backingH;
+          }
+
+          // Wall-clock time-normalized camera flight interpolation so UI labels settle reliably
+          const dtSec = prevRenderMs > 0 ? Math.min(0.25, Math.max(0.016, (nowMs - prevRenderMs) / 1000)) : 0.016;
+          const lerp = dragRef.current.active ? 0.55 : Math.min(1, 1 - Math.exp(-dtSec * 14));
+          curr.target[0] += (goal.target[0] - curr.target[0]) * lerp;
+          curr.target[1] += (goal.target[1] - curr.target[1]) * lerp;
+          curr.target[2] += (goal.target[2] - curr.target[2]) * lerp;
+          curr.yawDeg += (goal.yawDeg - curr.yawDeg) * lerp;
+          curr.pitchDeg += (goal.pitchDeg - curr.pitchDeg) * lerp;
+          curr.distance += (goal.distance - curr.distance) * lerp;
+          if (Math.abs(goal.target[0] - curr.target[0]) < 0.04) curr.target[0] = goal.target[0];
+          if (Math.abs(goal.target[1] - curr.target[1]) < 0.04) curr.target[1] = goal.target[1];
+          if (Math.abs(goal.target[2] - curr.target[2]) < 0.04) curr.target[2] = goal.target[2];
+          if (Math.abs(goal.yawDeg - curr.yawDeg) < 0.04) curr.yawDeg = goal.yawDeg;
+          if (Math.abs(goal.pitchDeg - curr.pitchDeg) < 0.04) curr.pitchDeg = goal.pitchDeg;
+          if (Math.abs(goal.distance - curr.distance) < 0.08) curr.distance = goal.distance;
+
+          const eye = computeOrbitCameraEye(curr.target, curr.yawDeg, curr.pitchDeg, curr.distance);
+          const viewProj = renderer.render(
+            w,
+            h,
+            dpr,
+            eye,
+            curr.target,
+            (nowMs - startMs) / 1000,
+            dynamicSceneRef.current,
+          );
+          latestViewProjRef.current = { viewProj, width: w, height: h };
+
+          if (meta.activeView === 'atlas' && nowMs - lastLabelSync >= 66) {
+            lastLabelSync = nowMs;
+            if (!meta.showLabels) {
+              if (lastLabelSigRef.current !== '') {
+                lastLabelSigRef.current = '';
+                setProjectedLabels([]);
+              }
+            } else {
+              const allNodes = renderedNodesRef.current;
+              const selObj = meta.selectedObjectId
+                ? meta.objectsById.get(meta.selectedObjectId)
+                : undefined;
+              const activeMoonParentId =
+                selObj?.category === 'moon' ? selObj.parentId : selObj?.id;
+
+              const filtered =
+                meta.activeScale === 'interstellar'
+                  ? allNodes.filter(
+                      (n) =>
+                        n.id === meta.selectedObjectId ||
+                        n.object.category !== 'star' ||
+                        (n.object.magnitude ?? 5) < 1.5,
+                    )
+                  : meta.activeScale === 'solar_system'
+                    ? allNodes.filter(
+                        (n) =>
+                          n.object.category !== 'moon' ||
+                          n.id === meta.selectedObjectId ||
+                          n.object.parentId === activeMoonParentId,
+                      )
+                    : meta.activeScale === 'earth_orbit'
+                      ? allNodes.slice(0, 22)
+                      : allNodes;
+
+              const portalRect = meta.hudPortalEl?.getBoundingClientRect();
+              const minX = portalRect ? Math.max(16, portalRect.left - rect.left + 20) : 16;
+              const maxX = portalRect
+                ? Math.min(w - 16, portalRect.right - rect.left - 20)
+                : w - 16;
+              const minY = portalRect ? Math.max(16, portalRect.top - rect.top + 18) : 16;
+              const maxY = portalRect
+                ? Math.min(h - 16, portalRect.bottom - rect.top - 18)
+                : h - 16;
+
+              // Prioritize selected target and major bodies first so screen-space decluttering
+              // keeps primary stars/planets/systems legible and free of overlapping click targets.
+              const priorityOf = (n: RenderedNode) =>
+                n.id === meta.selectedObjectId
+                  ? 0
+                  : n.object.category === 'planet' ||
+                      n.object.category === 'star' ||
+                      n.object.category === 'galaxy'
+                    ? 1
+                    : n.object.category === 'exoplanet' || n.object.category === 'deep_sky'
+                      ? 2
+                      : 3;
+              const prioritized = [...filtered].sort((a, b) => priorityOf(a) - priorityOf(b));
+
+              const nextLabels: ProjectedLabelItem[] = [];
+              let sig = '';
+              for (const n of prioritized) {
+                const p = projectWorldToScreen(n.scenePos, viewProj, w, h);
+                if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
+                  continue;
+                }
+                const rx = Math.round(p.x);
+                const ry = Math.round(p.y);
+                const selected = n.id === meta.selectedObjectId;
+                const overlaps =
+                  !selected &&
+                  nextLabels.some(
+                    (prev) => Math.abs(rx - prev.x) < 58 && Math.abs(ry - prev.y) < 16,
+                  );
+                if (overlaps) continue;
+                nextLabels.push({
+                  id: n.id,
+                  label: n.object.name.replace(/\s*\(.*?\)\s*/g, ''),
+                  x: rx,
+                  y: ry,
+                  selected,
+                  category: n.object.category,
+                });
+                sig += `${n.id}:${rx}:${ry}:${selected ? 1 : 0};`;
+              }
+              if (sig !== lastLabelSigRef.current) {
+                lastLabelSigRef.current = sig;
+                setProjectedLabels(nextLabels);
+              }
+            }
+          }
+        }
+      }
+      rafId = requestAnimationFrame(frame);
+    };
+
+    rafId = requestAnimationFrame(frame);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      renderer?.dispose();
+      rendererRef.current = null;
+    };
+  }, [webglOk]);
+
+  // Upload static buffers cleanly whenever staticGeometry changes
+  useEffect(() => {
+    rendererRef.current?.uploadStaticGeometry(staticGeometry.lines, staticGeometry.pointBatches);
+  }, [staticGeometry]);
+
+  // Load / reset NASA GIBS Earth satellite texture on demand
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    if (earthTextureMode !== 'gibs') {
+      renderer.setGibsEarthImage(null);
+      return;
+    }
+
+    let cancelled = false;
+    const gibsDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+    const gibsUrl = `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=VIIRS_SNPP_CorrectedReflectance_TrueColor&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&TIME=${gibsDate}`;
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      if (!cancelled) rendererRef.current?.setGibsEarthImage(img);
+    };
+    img.onerror = () => {
+      if (!cancelled) setEarthTextureMode('vector');
+    };
+    img.src = gibsUrl;
+
+    return () => {
+      cancelled = true;
+    };
+  }, [earthTextureMode]);
+
+  const pickNodeAtPoint = (clientX: number, clientY: number): RenderedNode | null => {
+    const host = containerRef.current;
+    const vp = latestViewProjRef.current;
+    if (!host || !vp) return null;
+    const rect = host.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const y = clientY - rect.top;
+
+    let best: RenderedNode | null = null;
+    let bestDist = Infinity;
+    for (const node of renderedNodesRef.current) {
+      const proj = projectWorldToScreen(node.scenePos, vp.viewProj, vp.width, vp.height);
+      if (!proj.visible) continue;
+      const d = Math.hypot(proj.x - x, proj.y - y);
+      const hitRadius = Math.max(16, node.radiusPx + 10);
+      if (d <= hitRadius && d < bestDist) {
+        best = node;
+        bestDist = d;
       }
     }
+    return best;
+  };
 
-    const selectedNode = selectedObjectId ? nodesById.get(selectedObjectId) : undefined;
-    if (selectedNode) {
-      const pulseRadius = selectedNode.radiusPx + 6 + pulsePhase * 12;
-      const pulseAlpha = Math.round((1 - pulsePhase) * 210);
-      result.push(
-        new ScatterplotLayer({
-          id: 'selected-live-pulse',
-          data: [selectedNode],
-          radiusUnits: 'pixels',
-          getPosition: (d: RenderedNode) => d.scenePos,
-          getRadius: pulseRadius,
-          getFillColor: [0, 0, 0, 0],
-          getLineColor: [34, 211, 238, pulseAlpha],
-          getLineWidth: 1.8,
-          lineWidthUnits: 'pixels',
-          stroked: true,
-          filled: false,
-          updateTriggers: {
-            getPosition: [simTimeMs, activeScale, selectedObjectId],
-            getRadius: [pulsePhase, selectedObjectId],
-            getLineColor: [pulsePhase],
-          },
-        }),
-      );
+  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    dragRef.current = {
+      active: true,
+      button: e.button,
+      shiftKey: e.shiftKey,
+      startX: e.clientX,
+      startY: e.clientY,
+      lastX: e.clientX,
+      lastY: e.clientY,
+      moved: false,
+    };
+    setIsDragging(true);
+  };
+
+  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const dr = dragRef.current;
+    if (dr.active) {
+      const dx = e.clientX - dr.lastX;
+      const dy = e.clientY - dr.lastY;
+      dr.lastX = e.clientX;
+      dr.lastY = e.clientY;
+      if (Math.hypot(e.clientX - dr.startX, e.clientY - dr.startY) > 4) {
+        dr.moved = true;
+      }
+
+      if (dr.button === 2 || dr.shiftKey) {
+        // Free 3D pan along camera basis
+        const yawRad = (cameraGoalRef.current.yawDeg * Math.PI) / 180;
+        const scale = cameraGoalRef.current.distance * 0.0018;
+        const rightX = -Math.sin(yawRad);
+        const rightY = Math.cos(yawRad);
+        cameraGoalRef.current.target = [
+          cameraGoalRef.current.target[0] - rightX * dx * scale,
+          cameraGoalRef.current.target[1] - rightY * dx * scale,
+          cameraGoalRef.current.target[2] + dy * scale,
+        ];
+      } else {
+        // Smooth 3D spherical orbit
+        cameraGoalRef.current.yawDeg -= dx * 0.32;
+        cameraGoalRef.current.pitchDeg = Math.max(
+          -85,
+          Math.min(85, cameraGoalRef.current.pitchDeg + dy * 0.28),
+        );
+      }
+      return;
     }
-    return result;
-  }, [selectedObjectId, nodesById, pulsePhase, simTimeMs, activeScale, weather]);
 
-  const layers = useMemo(
-    () => [...staticBackgroundLayers, ...dynamicLayers, ...pulseLayers],
-    [staticBackgroundLayers, dynamicLayers, pulseLayers],
-  );
-
-  const view = useMemo(() => {
-    if (activeScale === 'earth_orbit') {
-      return new GlobeView({ id: 'globe', controller: true, resolution: 10 });
+    const host = containerRef.current;
+    if (!host) return;
+    const rect = host.getBoundingClientRect();
+    const hit = pickNodeAtPoint(e.clientX, e.clientY);
+    if (hit) {
+      setHoverInfo({ x: e.clientX - rect.left, y: e.clientY - rect.top, node: hit });
+    } else {
+      setHoverInfo(null);
     }
-    return new OrbitView({ id: 'orbit', controller: true, orbitAxis: 'Z' });
-  }, [activeScale]);
+  };
+
+  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    const dr = dragRef.current;
+    if (!dr.active) return;
+    dr.active = false;
+    setIsDragging(false);
+
+    if (!dr.moved && dr.button === 0) {
+      const hit = pickNodeAtPoint(e.clientX, e.clientY);
+      if (hit) {
+        if (distanceMeasureMode && selectedObjectId && hit.id !== selectedObjectId) {
+          setDistanceMeasureTargetId(hit.id);
+        } else {
+          selectObject(hit.id);
+        }
+      }
+    }
+  };
+
+  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
+    const factor = Math.exp(e.deltaY * 0.0011);
+    cameraGoalRef.current.distance = Math.max(
+      4,
+      Math.min(3400, cameraGoalRef.current.distance * factor),
+    );
+  };
 
   const viewportOverlays = (
     <>
@@ -1810,7 +1930,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 transition ${
                 activeScale === 'extragalactic' && !inFocusedExoSystem
                   ? 'border-purple-400/60 bg-purple-500/20 text-purple-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               GALAXIES
@@ -1822,7 +1942,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 transition ${
                 activeScale === 'interstellar' && !inFocusedExoSystem
                   ? 'border-sky-400/60 bg-sky-500/20 text-sky-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               STAR SYSTEMS
@@ -1834,7 +1954,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 transition ${
                 activeScale === 'solar_system'
                   ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               SOL SYSTEM
@@ -1850,7 +1970,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                   type="button"
                   data-testid="exit-exo-system-btn"
                   onClick={exitSolarSystem}
-                  className="border border-slate-700 bg-black px-1.5 py-0.5 text-slate-300 hover:text-white"
+                  className="border border-slate-700 bg-black/70 px-1.5 py-0.5 text-slate-300 hover:text-white"
                 >
                   ZOOM OUT
                 </button>
@@ -1896,13 +2016,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 aria-label="Zoom in viewport"
                 data-testid="viewport-zoom-in"
                 onClick={() => {
-                  if (activeScale === 'earth_orbit') {
-                    setGlobeViewState((v) => ({ ...v, zoom: Math.min(6, v.zoom + 0.6) }));
-                  } else {
-                    setOrbitViewState((v) => ({ ...v, zoom: Math.min(8, v.zoom + 0.7) }));
-                  }
+                  cameraGoalRef.current.distance = Math.max(4, cameraGoalRef.current.distance * 0.72);
                 }}
-                className="border border-slate-800 bg-black px-1.5 py-0.5 text-slate-300 hover:border-cyan-500/50 hover:text-white"
+                className="border border-slate-800 bg-black/70 px-1.5 py-0.5 text-slate-300 hover:border-cyan-500/50 hover:text-white"
               >
                 +
               </button>
@@ -1911,13 +2027,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 aria-label="Zoom out viewport"
                 data-testid="viewport-zoom-out"
                 onClick={() => {
-                  if (activeScale === 'earth_orbit') {
-                    setGlobeViewState((v) => ({ ...v, zoom: Math.max(0.2, v.zoom - 0.6) }));
-                  } else {
-                    setOrbitViewState((v) => ({ ...v, zoom: Math.max(-3.5, v.zoom - 0.7) }));
-                  }
+                  cameraGoalRef.current.distance = Math.min(3400, cameraGoalRef.current.distance * 1.38);
                 }}
-                className="border border-slate-800 bg-black px-1.5 py-0.5 text-slate-300 hover:border-cyan-500/50 hover:text-white"
+                className="border border-slate-800 bg-black/70 px-1.5 py-0.5 text-slate-300 hover:border-cyan-500/50 hover:text-white"
               >
                 −
               </button>
@@ -1930,7 +2042,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 transition ${
                 distanceMeasureMode
                   ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               MEASURE
@@ -1948,7 +2060,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 className={`border px-1.5 py-0.5 transition ${
                   solarScaleMode === 'true_proportions'
                     ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
-                    : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                    : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
                 }`}
               >
                 {solarScaleMode === 'true_proportions' ? 'SCALE: TRUE AU' : 'SCALE: SCHEMATIC'}
@@ -1964,7 +2076,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 transition ${
                 graphicsPreset === 'cinematic'
                   ? 'border-fuchsia-400/60 bg-fuchsia-500/15 text-fuchsia-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               {graphicsPreset === 'cinematic' ? 'GFX: SPACEENGINE' : 'GFX: RADAR'}
@@ -2153,9 +2265,6 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             <span className="flex items-center gap-1.5 text-slate-400">
               <span className="h-0.5 w-3.5 bg-slate-500" /> ECLIPSED
             </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-2 w-2 rounded-full border border-cyan-400" /> HORIZON CONE
-            </span>
             <span className="flex items-center gap-1.5 text-emerald-300">
               <span className="h-0.5 w-3.5 bg-emerald-400" /> AURORA Kp {auroraOval.kpIndex} (
               {auroraOval.equatorwardBoundaryDeg}°)
@@ -2193,7 +2302,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                   className={`border px-1.5 py-0.5 text-[8px] transition ${
                     activeConstellation === gid
                       ? 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200'
-                      : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                      : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
                   }`}
                 >
                   +{label}
@@ -2207,7 +2316,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               className={`border px-1.5 py-0.5 text-[8px] transition ${
                 earthTextureMode === 'gibs'
                   ? 'border-emerald-400/60 bg-emerald-500/20 text-emerald-200'
-                  : 'border-slate-800 bg-black text-slate-400 hover:text-white'
+                  : 'border-slate-800 bg-black/70 text-slate-400 hover:text-white'
               }`}
             >
               {earthTextureMode === 'gibs' ? 'EARTH: NASA VIIRS' : 'EARTH: VECTOR'}
@@ -2221,36 +2330,37 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             className={`border px-1.5 py-0.5 text-[9px] transition ${
               showSkyGrid
                 ? 'border-violet-400/50 bg-violet-500/15 text-violet-300'
-                : 'border-slate-800 bg-black text-slate-500'
+                : 'border-slate-800 bg-black/70 text-slate-500'
             }`}
           >
             {showSkyGrid ? 'RA/DEC + ECLIPTIC + MW ON' : 'SKY GRID OFF'}
           </button>
         )}
         <span className="text-slate-600">|</span>
-        <span className="text-slate-400 tabular-nums">{renderedNodes.length} TRACKED</span>
+        <span className="text-slate-400 tabular-nums">{renderedNodes.length} TRACKED · 3D WEBGL2</span>
       </div>
     </>
   );
 
   return (
     <div
+      ref={containerRef}
       className="telemetry-grid-bg relative h-full w-full overflow-hidden bg-[#010308]"
       data-testid="space-viewport"
     >
       {webglOk ? (
-        <DeckGL
-          views={view}
-          viewState={activeScale === 'earth_orbit' ? globeViewState : orbitViewState}
-          onViewStateChange={(params) => {
-            if (activeScale === 'earth_orbit') {
-              setGlobeViewState(params.viewState as typeof INITIAL_GLOBE_VIEW_STATE);
-            } else {
-              setOrbitViewState(params.viewState as typeof INITIAL_ORBIT_VIEW_STATE);
-            }
-          }}
-          layers={layers}
-          getCursor={({ isHovering }) => (isHovering ? 'pointer' : 'grab')}
+        <canvas
+          ref={canvasRef}
+          data-testid="space-3d-canvas"
+          onPointerDown={handlePointerDown}
+          onPointerMove={handlePointerMove}
+          onPointerUp={handlePointerUp}
+          onPointerCancel={handlePointerUp}
+          onWheel={handleWheel}
+          onContextMenu={(e) => e.preventDefault()}
+          className={`block h-full w-full select-none ${
+            isDragging ? 'cursor-grabbing' : hoverInfo ? 'cursor-pointer' : 'cursor-grab'
+          }`}
         />
       ) : (
         <div
@@ -2258,11 +2368,40 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           data-testid="webgl-fallback"
         >
           <p className="font-mono text-xs font-semibold tracking-wider text-cyan-400 uppercase">
-            WebGL Renderer Unavailable in Current Environment
+            WebGL2 Renderer Unavailable in Current Environment
           </p>
           <p className="mt-2 max-w-md text-xs text-slate-400">
             Observatory telemetry, search, object dossiers, and trajectory feeds remain active.
           </p>
+        </div>
+      )}
+
+      {/* Projected 3D Celestial HUD Labels */}
+      {webglOk && showLabels && (
+        <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+          {projectedLabels.map((lbl) => (
+            <button
+              key={lbl.id}
+              type="button"
+              onClick={() => {
+                if (distanceMeasureMode && selectedObjectId && lbl.id !== selectedObjectId) {
+                  setDistanceMeasureTargetId(lbl.id);
+                } else {
+                  selectObject(lbl.id);
+                }
+              }}
+              style={{
+                transform: `translate3d(${lbl.x}px, ${lbl.y - 14}px, 0) translate(-50%, -100%)`,
+              }}
+              className={`pointer-events-auto absolute top-0 left-0 whitespace-nowrap rounded px-1 py-0.5 font-sans text-[10px] font-medium transition-colors ${
+                lbl.selected
+                  ? 'border border-cyan-400/50 bg-cyan-950/75 text-cyan-100 shadow-[0_0_12px_rgba(34,211,238,0.28)]'
+                  : 'text-slate-300/85 hover:bg-slate-900/70 hover:text-white'
+              }`}
+            >
+              {lbl.label}
+            </button>
+          ))}
         </div>
       )}
 
@@ -2285,20 +2424,6 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             {hoverInfo.node.altKm !== undefined && (
               <span className="tabular-nums">{hoverInfo.node.altKm.toFixed(0)} km</span>
             )}
-          </div>
-        </div>
-      )}
-
-      {/* Fireball Hover Tooltip */}
-      {fireballHover && (
-        <div
-          className="telemetry-panel pointer-events-none absolute z-30 border-orange-500/50 px-2.5 py-2 text-xs shadow-2xl"
-          style={{ left: fireballHover.x + 14, top: fireballHover.y + 14 }}
-        >
-          <div className="font-semibold text-orange-300">CNEOS Atmospheric Bolide</div>
-          <div className="mt-0.5 font-mono text-[10px] text-slate-300 tabular-nums">
-            {fireballHover.dateUtc} UTC • {fireballHover.impactEnergyKt} kt
-            {fireballHover.velocityKmS ? ` • ${fireballHover.velocityKmS} km/s` : ''}
           </div>
         </div>
       )}

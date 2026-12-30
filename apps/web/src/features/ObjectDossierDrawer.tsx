@@ -187,6 +187,7 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
     }
   } else if (obj.category === 'moon' && obj.parentId && obj.kepler) {
     const lookup = new Map(BASELINE_LOOKUP);
+    for (const item of objects) lookup.set(item.id, item);
     lookup.set(obj.id, obj);
     const resolved = resolveObjectHeliocentricAu(obj, lookup, simTimeMs);
     if (resolved) {
@@ -245,10 +246,45 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
     }
   } else if (obj.position) {
     liveCoordsText = `(${obj.position.x.toFixed(3)}, ${obj.position.y.toFixed(3)}, ${obj.position.z.toFixed(3)}) ${obj.position.unit.toUpperCase()}`;
-    if (obj.position.unit === 'au' && earthState) {
-      rtltDistKm =
-        Math.hypot(obj.position.x - earthState.xAu, obj.position.y - earthState.yAu, obj.position.z - earthState.zAu) *
-        AU_IN_KM;
+    if (obj.position.unit === 'au') {
+      const rAu = Math.hypot(obj.position.x, obj.position.y, obj.position.z);
+      distanceSunText = `${rAu.toFixed(4)} AU`;
+      const speedMetric =
+        typeof obj.metrics.speedKmS === 'number' ? obj.metrics.speedKmS : null;
+      if (speedMetric !== null) {
+        liveSpeedText = `${speedMetric.toFixed(3)} km/s (${Math.round(speedMetric * 3600).toLocaleString()} km/h)`;
+      }
+      if (earthState) {
+        const distEarthKm =
+          Math.hypot(
+            obj.position.x - earthState.xAu,
+            obj.position.y - earthState.yAu,
+            obj.position.z - earthState.zAu,
+          ) * AU_IN_KM;
+        rtltDistKm = distEarthKm;
+        distanceEarthText = `${Math.round(distEarthKm).toLocaleString()} km`;
+        lightTimeText = formatLightTimeFromKm(distEarthKm);
+      } else {
+        lightTimeText = formatLightTimeFromKm(rAu * AU_IN_KM);
+      }
+    } else if (obj.position.unit === 'pc') {
+      const distPc =
+        typeof obj.distancePc === 'number'
+          ? obj.distancePc
+          : Math.hypot(obj.position.x, obj.position.y, obj.position.z);
+      const distLy = distPc * 3.26156;
+      distanceEarthText =
+        distLy >= 1_000_000
+          ? `${(distPc / 1_000_000).toFixed(2)} Mpc (${(distLy / 1_000_000).toFixed(2)} Mly)`
+          : distLy >= 1000
+            ? `${(distPc / 1000).toFixed(2)} kpc (${(distLy / 1000).toFixed(1)} kly)`
+            : `${distPc.toFixed(2)} pc (${distLy.toFixed(2)} ly)`;
+      lightTimeText =
+        distLy >= 1_000_000
+          ? `${(distLy / 1_000_000).toFixed(2)} million years`
+          : distLy >= 1000
+            ? `${(distLy / 1000).toFixed(1)} thousand years`
+            : `${distLy.toFixed(2)} years`;
     }
   }
 
