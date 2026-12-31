@@ -245,12 +245,38 @@ test.describe('Helios Atlas Observatory E2E', () => {
     await expect(page.getByTestId('space-3d-canvas')).toBeVisible();
 
     const dossier = page.getByTestId('object-dossier');
-    await page.getByText('Mars').first().click();
+    await page.getByRole('button', { name: /PLN Mars/i }).click();
     await expect(dossier).toContainText('Mars');
+    await expect(dossier.getByTestId('focus-system-btn')).toContainText('FLY INTO SYSTEM');
+    await expect(dossier.getByTestId('dossier-stand-here-btn')).toContainText('STAND HERE');
     await expect(dossier.getByTestId('toggle-3d-cutaway-btn')).toBeVisible();
     await dossier.getByTestId('toggle-3d-cutaway-btn').click();
     await expect(dossier.getByTestId('toggle-3d-cutaway-btn')).toContainText('3D CUTAWAY: ON');
     await dossier.getByTestId('fly-to-object-btn').click();
+    await dossier.getByTestId('dossier-stand-here-btn').click();
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('Mars');
+    await expect(page.getByTestId('horizon-site-select')).toBeVisible();
+    await page.getByTestId('horizon-site-select').selectOption('Mars · Gale Crater (Curiosity)');
+    await expect(page.getByTestId('flight-mode-hud')).toContainText('Gale Crater');
+    await expect(page.getByTestId('horizon-details-panel')).toBeVisible();
+    await expect(page.getByTestId('horizon-details-panel')).toContainText('3.72 m/s²');
+    await expect(page.getByTestId('horizon-details-panel')).toContainText('Aeolis Mons');
+    await expect(page.getByTestId('horizon-ephemeris-list')).toContainText('Phobos');
+    await expect(page.getByTestId('horizon-ephemeris-list')).toContainText('Jupiter');
+    await expect(page.getByTestId('horizon-time-controls')).toBeVisible();
+    await page.getByTestId('horizon-time-controls').getByRole('button', { name: 'DAWN' }).click();
+    await page.getByTestId('horizon-time-controls').getByRole('button', { name: 'MIDNIGHT' }).click();
+    await page.getByTestId('flight-mode-hud').getByRole('button', { name: 'EXIT' }).click();
+
+    // Fly into real exoplanet system (TRAPPIST-1) and verify system-worlds-strip
+    await page.getByRole('button', { name: /Open universal search/i }).click();
+    await page.getByPlaceholder(/Search satellites/i).fill('TRAPPIST-1');
+    await page.getByRole('button', { name: /TRAPPIST-1/i }).first().click();
+    await expect(dossier).toContainText('TRAPPIST-1');
+    await dossier.getByTestId('focus-system-btn').click();
+    await expect(page.getByTestId('system-worlds-strip')).toBeVisible();
+    await expect(page.getByTestId('system-worlds-strip')).toContainText('TRAPPIST-1');
+    await expect(page.getByTestId('system-worlds-strip')).toContainText('6.1d');
 
     // Launch Surface Horizon Planetarium from Sky Pass and pan to North compass
     await page.getByRole('button', { name: /Sky Pass/i }).click();

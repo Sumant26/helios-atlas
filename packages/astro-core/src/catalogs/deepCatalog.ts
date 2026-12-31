@@ -241,6 +241,7 @@ export const EXTRA_WORLDS_AND_GALAXIES: SpaceObject[] = [
     id: 'exo-55-cancri-e',
     name: '55 Cancri e (Janssen)',
     designation: 'Ultra-Short-Period Super-Earth',
+    parentId: 'star-55-cancri',
     category: 'exoplanet',
     scale: 'interstellar',
     epistemicClass: 'propagated_orbit',

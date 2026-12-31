@@ -9,6 +9,13 @@ export type SolarScaleMode = 'schematic' | 'true_proportions';
 export type GraphicsPreset = 'cinematic' | 'telemetry';
 export type FlightMode = 'orbit' | 'freefly' | 'horizon';
 
+export interface HorizonSurfaceTarget {
+  bodyId: string;
+  label?: string;
+  latDeg?: number;
+  lonDeg?: number;
+}
+
 export interface CameraPoseSnapshot {
   yawDeg: number;
   pitchDeg: number;
@@ -40,6 +47,7 @@ interface UiState {
   distanceMeasureMode: boolean;
   distanceMeasureTargetId: string | null;
   flightMode: FlightMode;
+  horizonTarget: HorizonSurfaceTarget | null;
   cutawayMode: boolean;
   flyToRequest: { id: string; nonce: number } | null;
   shareCameraPose: CameraPoseSnapshot | null;
@@ -75,6 +83,7 @@ interface UiState {
   setDistanceMeasureMode: (enabled: boolean) => void;
   setDistanceMeasureTargetId: (id: string | null) => void;
   setFlightMode: (mode: FlightMode) => void;
+  standHere: (target?: HorizonSurfaceTarget | null) => void;
   setCutawayMode: (enabled: boolean) => void;
   toggleCutawayMode: () => void;
   requestFlyTo: (id: string) => void;
@@ -122,6 +131,7 @@ export const useUiStore = create<UiState>((set) => ({
   distanceMeasureMode: false,
   distanceMeasureTargetId: null,
   flightMode: 'orbit',
+  horizonTarget: null,
   cutawayMode: false,
   flyToRequest: null,
   shareCameraPose: null,
@@ -132,7 +142,13 @@ export const useUiStore = create<UiState>((set) => ({
 
   setActiveView: (activeView) => set({ activeView }),
   setActiveScale: (activeScale) =>
-    set({ activeScale, categoryFilter: 'all', activeView: 'atlas', focusedSystemId: null }),
+    set({
+      activeScale,
+      categoryFilter: 'all',
+      activeView: 'atlas',
+      focusedSystemId: null,
+      horizonTarget: null,
+    }),
   selectObject: (selectedObjectId, scale) =>
     set((state) => ({
       selectedObjectId,
@@ -176,8 +192,23 @@ export const useUiStore = create<UiState>((set) => ({
     set((state) => ({
       flightMode,
       activeView: 'atlas',
-      activeScale: flightMode === 'horizon' ? 'earth_orbit' : state.activeScale,
+      horizonTarget: flightMode === 'horizon' ? state.horizonTarget : null,
+      activeScale:
+        flightMode === 'horizon' && !state.horizonTarget
+          ? 'earth_orbit'
+          : state.activeScale,
     })),
+  standHere: (target = null) =>
+    set({
+      flightMode: 'horizon',
+      horizonTarget: target,
+      selectedObjectId: target?.bodyId ?? 'planet-earth',
+      trackedObjectId: target?.bodyId ?? 'planet-earth',
+      activeView: 'atlas',
+      dossierTab: 'overview',
+      activeScale: target && target.bodyId !== 'planet-earth' ? 'solar_system' : 'earth_orbit',
+      focusedSystemId: null,
+    }),
   setCutawayMode: (cutawayMode) => set({ cutawayMode }),
   toggleCutawayMode: () => set((state) => ({ cutawayMode: !state.cutawayMode })),
   requestFlyTo: (id) =>

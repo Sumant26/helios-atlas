@@ -28,7 +28,7 @@ function deepSkyPos(raDeg: number, decDeg: number, distancePc: number, unit: 'pc
   return { ...cart, unit };
 }
 
-export const BASELINE_SPACE_OBJECTS: SpaceObject[] = [
+const RAW_BASELINE_SPACE_OBJECTS: SpaceObject[] = [
   // ========================
   // EARTH ORBIT (SATELLITES)
   // ========================
@@ -746,6 +746,7 @@ export const BASELINE_SPACE_OBJECTS: SpaceObject[] = [
     id: 'exo-trappist-1e',
     name: 'TRAPPIST-1 e',
     designation: 'Temperate Rocky Exoplanet',
+    parentId: 'star-trappist1',
     category: 'exoplanet',
     scale: 'interstellar',
     epistemicClass: 'propagated_orbit',
@@ -780,6 +781,7 @@ export const BASELINE_SPACE_OBJECTS: SpaceObject[] = [
     id: 'exo-kepler-186f',
     name: 'Kepler-186 f',
     designation: 'First Earth-Size Habitable Zone Exoplanet',
+    parentId: 'star-kepler-186',
     category: 'exoplanet',
     scale: 'interstellar',
     epistemicClass: 'propagated_orbit',
@@ -1000,6 +1002,56 @@ export const BASELINE_SPACE_OBJECTS: SpaceObject[] = [
   ...CONSTELLATION_OBJECTS,
   ...EXPANDED_STAR_OBJECTS,
 ];
+
+export function resolveVerifiedFallbackImage(obj: SpaceObject): string {
+  if (obj.raDeg !== undefined && obj.decDeg !== undefined) {
+    const fov =
+      obj.category === 'constellation'
+        ? 4.0
+        : obj.category === 'galaxy' || obj.category === 'deep_sky'
+          ? 0.45
+          : 0.25;
+    return `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS%2FP%2FDSS2%2Fcolor&ra=${obj.raDeg.toFixed(5)}&dec=${obj.decDeg.toFixed(5)}&fov=${fov}&width=640&height=360&format=jpg`;
+  }
+  if (obj.id === 'gal-milky-way') {
+    return 'https://images-assets.nasa.gov/image/PIA12348/PIA12348~thumb.jpg';
+  }
+  if (obj.category === 'satellite') {
+    if (obj.id === 'sat-tiangong') {
+      return 'https://images-assets.nasa.gov/image/iss065e417014/iss065e417014~thumb.jpg';
+    }
+    if (/astrosat|xposat|xrism/i.test(obj.id)) {
+      return 'https://images-assets.nasa.gov/image/s125e012033/s125e012033~thumb.jpg';
+    }
+    return 'https://images-assets.nasa.gov/image/PIA00122/PIA00122~thumb.jpg';
+  }
+  if (obj.category === 'moon') {
+    if (obj.parentId === 'planet-mars') {
+      return 'https://images-assets.nasa.gov/image/PIA10368/PIA10368~thumb.jpg';
+    }
+    if (obj.parentId === 'planet-jupiter') {
+      return 'https://images-assets.nasa.gov/image/PIA02873/PIA02873~thumb.jpg';
+    }
+    if (obj.parentId === 'planet-saturn') {
+      return 'https://images-assets.nasa.gov/image/PIA01364/PIA01364~thumb.jpg';
+    }
+    if (obj.parentId === 'planet-uranus') {
+      return 'https://images-assets.nasa.gov/image/PIA18182/PIA18182~thumb.jpg';
+    }
+    if (obj.parentId === 'planet-neptune') {
+      return 'https://images-assets.nasa.gov/image/PIA01492/PIA01492~thumb.jpg';
+    }
+    return 'https://images-assets.nasa.gov/image/PIA00405/PIA00405~thumb.jpg';
+  }
+  if (obj.scale === 'solar_system' && (obj.kepler?.semiMajorAxisAu ?? 0) >= 25) {
+    return 'https://images-assets.nasa.gov/image/PIA19952/PIA19952~thumb.jpg';
+  }
+  return 'https://images-assets.nasa.gov/image/PIA15678/PIA15678~thumb.jpg';
+}
+
+export const BASELINE_SPACE_OBJECTS: SpaceObject[] = RAW_BASELINE_SPACE_OBJECTS.map((obj) =>
+  obj.imageUrl ? obj : { ...obj, imageUrl: resolveVerifiedFallbackImage(obj) },
+);
 
 export const BASELINE_DSN_SNAPSHOT: DsnSnapshot = {
   capturedAtIso: NOW_ISO,

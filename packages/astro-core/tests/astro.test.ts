@@ -29,6 +29,7 @@ import {
   computeEquatorialDomeArc,
   computeGmstRad,
   computeHorizonSkyBodies,
+  computeWorldHorizonSkyBodies,
   computeSatelliteDoppler,
   computeSatelliteSkyReport,
   computeSolarEclipseShadowInfo,
@@ -513,7 +514,45 @@ $$EOE
     expect(Math.hypot(ecfStar[0], ecfStar[1], ecfStar[2])).toBeCloseTo(1, 5);
     const hor = computeHorizonSkyBodies(12.97, 77.59, now);
     expect(hor.bodies.length).toBe(9);
-    expect(hor.bodies.some((b) => b.id === 'moon-luna')).toBe(true);
-    expect(hor.bodies.some((b) => b.id === 'planet-jupiter')).toBe(true);
+    const moonFromEarth = hor.bodies.find((b) => b.id === 'moon-luna');
+    const jupFromEarth = hor.bodies.find((b) => b.id === 'planet-jupiter');
+    expect(moonFromEarth).toBeDefined();
+    expect(jupFromEarth).toBeDefined();
+    expect(moonFromEarth?.angularDiameterDeg).toBeGreaterThan(0.45);
+    expect(moonFromEarth?.angularDiameterDeg).toBeLessThan(0.6);
+    // Jupiter must appear tiny (~30-50 arcsec < 0.02°), never close or huge
+    expect(jupFromEarth?.angularDiameterDeg).toBeLessThan(0.02);
+
+    // Off-world true-AU sky accuracy: Mars (Gale Crater) & Moon (Tranquility Base)
+    const marsSky = computeWorldHorizonSkyBodies(
+      'planet-mars',
+      -5.4,
+      137.8,
+      now,
+      BASELINE_SPACE_OBJECTS,
+    );
+    const marsSun = marsSky.bodies.find((b) => b.id === 'sol');
+    const marsJup = marsSky.bodies.find((b) => b.id === 'planet-jupiter');
+    const marsPhobos = marsSky.bodies.find((b) => b.id === 'moon-phobos');
+    expect(marsSky.solarDistanceAu).toBeGreaterThan(1.38);
+    expect(marsSky.solarDistanceAu).toBeLessThan(1.67);
+    expect(marsSun?.angularDiameterDeg).toBeGreaterThan(0.3);
+    expect(marsSun?.angularDiameterDeg).toBeLessThan(0.42);
+    expect(marsJup?.angularDiameterDeg).toBeLessThan(0.02);
+    expect(marsPhobos?.distanceKm).toBeGreaterThan(5000);
+    expect(marsPhobos?.distanceKm).toBeLessThan(14000);
+    expect(marsPhobos?.angularDiameterDeg).toBeGreaterThan(0.08);
+    expect(marsPhobos?.angularDiameterDeg).toBeLessThan(0.3);
+
+    const lunaSky = computeWorldHorizonSkyBodies(
+      'moon-luna',
+      0.67,
+      23.47,
+      now,
+      BASELINE_SPACE_OBJECTS,
+    );
+    const earthFromLuna = lunaSky.bodies.find((b) => b.id === 'planet-earth');
+    expect(earthFromLuna?.angularDiameterDeg).toBeGreaterThan(1.7);
+    expect(earthFromLuna?.angularDiameterDeg).toBeLessThan(2.1);
   });
 });

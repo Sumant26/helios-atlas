@@ -597,7 +597,7 @@ export function computeSurfaceObserverPose(
   const north: Vec3 = [-sinLat * cosLon, -sinLat * sinLon, cosLat];
 
   const az = (azimuthDeg * Math.PI) / 180;
-  const el = (Math.max(-12, Math.min(85, elevationDeg)) * Math.PI) / 180;
+  const el = (Math.max(-42, Math.min(85, elevationDeg)) * Math.PI) / 180;
   const cosEl = Math.cos(el);
   const sinEl = Math.sin(el);
   const cosAz = Math.cos(az);
@@ -609,7 +609,7 @@ export function computeSurfaceObserverPose(
     cosEl * (north[2] * cosAz + east[2] * sinAz) + up[2] * sinEl,
   ];
 
-  const rEye = EARTH_3D_RADIUS + 0.35;
+  const rEye = EARTH_3D_RADIUS + 0.14;
   const eye: Vec3 = [up[0] * rEye, up[1] * rEye, up[2] * rEye];
   const target: Vec3 = [eye[0] + look[0] * 140, eye[1] + look[1] * 140, eye[2] + look[2] * 140];
   return { eye, target, up, north, east };
@@ -648,21 +648,42 @@ export function buildHorizonAltitudeCircle(
  */
 export function buildPlanetaryTextureAtlasCanvas(bodyId: string): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
-  if (
-    bodyId !== 'moon-luna' &&
-    bodyId !== 'planet-mars' &&
-    bodyId !== 'planet-jupiter' &&
-    bodyId !== 'planet-saturn' &&
-    bodyId !== 'planet-mercury' &&
-    bodyId !== 'planet-venus' &&
-    bodyId !== 'planet-uranus' &&
-    bodyId !== 'planet-neptune'
-  ) {
+  const supportedIds = new Set([
+    'moon-luna',
+    'moon-phobos',
+    'moon-deimos',
+    'moon-io',
+    'moon-europa',
+    'moon-ganymede',
+    'moon-callisto',
+    'moon-titan',
+    'moon-enceladus',
+    'moon-mimas',
+    'moon-rhea',
+    'moon-triton',
+    'dwarf-pluto',
+    'dwarf-ceres',
+    'dwarf-eris',
+    'dwarf-haumea',
+    'dwarf-makemake',
+    'neo-bennu',
+    'ast-ryugu',
+    'ast-vesta',
+    'comet-67p',
+    'planet-mars',
+    'planet-jupiter',
+    'planet-saturn',
+    'planet-mercury',
+    'planet-venus',
+    'planet-uranus',
+    'planet-neptune',
+  ]);
+  if (!supportedIds.has(bodyId)) {
     return null;
   }
 
-  const w = 256;
-  const h = 128;
+  const w = 512;
+  const h = 256;
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
@@ -792,6 +813,99 @@ export function buildPlanetaryTextureAtlasCanvas(bodyId: string): HTMLCanvasElem
         r = 212 + shade * 28;
         g = 186 + shade * 28;
         b = 132 + shade * 24;
+      } else if (bodyId === 'moon-io') {
+        // Sulfur plains, Pele red pyroclastic ring (+105, -18), Loki Patera black lava lake (+52, +13)
+        const peleRing = Math.exp(
+          -Math.pow((Math.hypot(lonDeg - 105, latDeg + 18) - 16) / 4.2, 2),
+        );
+        const loki = gaussFeature(lonDeg, latDeg, 52, 13, 8, 6);
+        const prometheus = gaussFeature(lonDeg, latDeg, -153, -2, 7, 6);
+        r = 224 + (fbm - 0.5) * 42 - loki * 185 - prometheus * 110 + peleRing * 28;
+        g = 192 + (fbm - 0.5) * 48 - loki * 155 - prometheus * 95 - peleRing * 78;
+        b = 64 + (fbm - 0.5) * 28 - loki * 42 - peleRing * 38;
+      } else if (bodyId === 'moon-europa') {
+        // Bright water-ice shell laced with reddish-brown double lineae and Conamara Chaos
+        const ridge1 = Math.pow(Math.max(0, 1 - Math.abs(Math.sin((sx * 6 + sy * 4 + n1 * 0.8) * 3.8))), 6);
+        const ridge2 = Math.pow(Math.max(0, 1 - Math.abs(Math.sin((sy * 5 - sz * 7 + n2 * 0.6) * 4.4))), 6);
+        const chaos = gaussFeature(lonDeg, latDeg, 88, 10, 18, 14) * fbm;
+        const scar = Math.min(1, ridge1 * 0.85 + ridge2 * 0.75 + chaos * 0.9);
+        r = 224 - scar * 78 + (fbm - 0.5) * 14;
+        g = 220 - scar * 118 + (fbm - 0.5) * 14;
+        b = 212 - scar * 136 + (fbm - 0.5) * 14;
+      } else if (bodyId === 'moon-ganymede' || bodyId === 'moon-callisto') {
+        // Dark ancient Galileo Regio / Valtierra terrains vs bright grooved ice / Valhalla rings
+        const isGalileo = bodyId === 'moon-ganymede';
+        const darkReg = gaussFeature(lonDeg, latDeg, -38, 36, 36, 26);
+        const brightRay = gaussFeature(lonDeg, latDeg, 45, -24, 10, 9);
+        const base = isGalileo ? 156 - darkReg * 68 + brightRay * 62 : 108 - darkReg * 32 + brightRay * 54;
+        r = (base + (fbm - 0.5) * 34) * 1.01;
+        g = (base + (fbm - 0.5) * 32) * 0.97;
+        b = (base + (fbm - 0.5) * 30) * 0.91;
+      } else if (bodyId === 'moon-titan') {
+        // Golden organic tholin atmosphere + dark north polar hydrocarbon seas (Kraken Mare)
+        const latShade = Math.cos(latRad * 1.4) * 18;
+        const kraken = latDeg > 60 ? gaussFeature(lonDeg, latDeg, 45, 72, 24, 12) : 0;
+        r = 212 + latShade + (fbm - 0.5) * 18 - kraken * 125;
+        g = 148 + latShade * 0.7 + (fbm - 0.5) * 14 - kraken * 85;
+        b = 64 + (fbm - 0.5) * 12 - kraken * 22;
+      } else if (bodyId === 'moon-enceladus' || bodyId === 'moon-triton') {
+        // Pristine water ice + Enceladus South Polar cyan tiger stripes / Triton cantaloupe terrain
+        const isEnc = bodyId === 'moon-enceladus';
+        const stripes = isEnc && latDeg < -55
+          ? Math.pow(Math.max(0, Math.sin(lonDeg * 0.18 + latDeg * 0.35)), 4)
+          : 0;
+        r = (isEnc ? 236 : 210) - stripes * 95 + (fbm - 0.5) * 20;
+        g = (isEnc ? 242 : 196) - stripes * 22 + (fbm - 0.5) * 20;
+        b = (isEnc ? 248 : 204) + stripes * 6 + (fbm - 0.5) * 18;
+      } else if (bodyId === 'dwarf-pluto') {
+        // Tombaugh Regio (bright heart-shaped nitrogen glacier) + Cthulhu dark equatorial tholin band
+        const heartLobeL = gaussFeature(lonDeg, latDeg, 4, 14, 18, 22);
+        const heartLobeR = gaussFeature(lonDeg, latDeg, 26, 8, 16, 18);
+        const sputnik = Math.min(1, heartLobeL + heartLobeR * 0.8);
+        const cthulhu = gaussFeature(lonDeg, latDeg, -95, -4, 65, 16);
+        r = 168 + (fbm - 0.5) * 32 - cthulhu * 82 + sputnik * 74;
+        g = 136 + (fbm - 0.5) * 26 - cthulhu * 78 + sputnik * 92;
+        b = 114 + (fbm - 0.5) * 22 - cthulhu * 66 + sputnik * 96;
+      } else if (bodyId === 'moon-phobos' || bodyId === 'moon-deimos') {
+        // Phobos Stickney crater (-49, -6) + linear tectonic grooves vs smooth dusty Deimos
+        const isPhobos = bodyId === 'moon-phobos';
+        const stickney = isPhobos ? gaussFeature(lonDeg, latDeg, -49, -6, 20, 18) : 0;
+        const grooves = isPhobos ? Math.abs(Math.sin((lonDeg * 0.22 + latDeg * 0.14) * 1.4)) * 18 : 0;
+        const val = (isPhobos ? 104 : 122) + (fbm - 0.5) * 42 - stickney * 34 + grooves;
+        r = val * 1.04;
+        g = val * 0.94;
+        b = val * 0.86;
+      } else if (bodyId === 'moon-mimas' || bodyId === 'moon-rhea') {
+        const herschel = bodyId === 'moon-mimas' ? gaussFeature(lonDeg, latDeg, -110, -2, 18, 16) : 0;
+        const wisps = bodyId === 'moon-rhea' ? Math.max(0, n2) * 38 : 0;
+        const val = 176 + (fbm - 0.5) * 44 - herschel * 42 + wisps;
+        r = val * 0.98;
+        g = val;
+        b = val * 1.02;
+      } else if (bodyId === 'dwarf-ceres') {
+        // Dark carbonaceous regolith + bright Occator sodium-carbonate salt faculae (+120, +20)
+        const occator = gaussFeature(lonDeg, latDeg, 120, 20, 5.5, 4.5);
+        const val = 92 + (fbm - 0.5) * 34 + occator * 155;
+        r = val;
+        g = val * 0.99;
+        b = val * 0.97;
+      } else if (bodyId === 'dwarf-eris' || bodyId === 'dwarf-haumea' || bodyId === 'dwarf-makemake') {
+        const isHaumea = bodyId === 'dwarf-haumea';
+        const redSpot = isHaumea ? gaussFeature(lonDeg, latDeg, 45, -15, 22, 18) : 0;
+        const val = bodyId === 'dwarf-eris' ? 215 : 185;
+        r = val + (fbm - 0.5) * 28 + (bodyId === 'dwarf-makemake' ? 32 : 0) - redSpot * 20;
+        g = val + (fbm - 0.5) * 28 - (bodyId === 'dwarf-makemake' ? 38 : 0) - redSpot * 82;
+        b = val + (fbm - 0.5) * 28 - (bodyId === 'dwarf-makemake' ? 68 : 0) - redSpot * 96;
+      } else if (bodyId === 'neo-bennu' || bodyId === 'ast-ryugu' || bodyId === 'ast-vesta' || bodyId === 'comet-67p') {
+        // Dark carbon-rich rubble pile (Bennu/Ryugu/67P) or Rheasilvia silicate crust (Vesta)
+        const isVesta = bodyId === 'ast-vesta';
+        const ridge = gaussFeature(lonDeg, latDeg, 0, -55, 42, 20);
+        const boulders = Math.max(0, Math.sin(lonDeg * 0.8) * Math.cos(latDeg * 0.9)) * 22;
+        const base = isVesta ? 142 - ridge * 28 : 68;
+        const val = base + (fbm - 0.5) * 44 + boulders;
+        r = val * (isVesta ? 1.03 : 0.97);
+        g = val * 0.96;
+        b = val * 0.93;
       } else if (bodyId === 'planet-neptune') {
         const band = 0.5 + 0.5 * Math.sin(latDeg * 0.25 + (fbm - 0.5) * 2.5);
         const darkSpot = gaussFeature(lonDeg, latDeg, -35, -20, 13, 7);
@@ -816,4 +930,505 @@ export function buildPlanetaryTextureAtlasCanvas(bodyId: string): HTMLCanvasElem
   }
   ctx.putImageData(img, 0, 0);
   return canvas;
+}
+
+export type CraftModelKind =
+  | 'iss'
+  | 'tiangong'
+  | 'hst'
+  | 'jwst'
+  | 'voyager'
+  | 'psp'
+  | 'juno'
+  | 'starlink'
+  | 'radar_dish'
+  | 'sat_wing'
+  | 'asteroid';
+
+interface MutableMeshData {
+  positions: number[];
+  normals: number[];
+  uvs: number[];
+  indices: number[];
+}
+
+function pushMeshQuad(
+  m: MutableMeshData,
+  p0: Vec3,
+  p1: Vec3,
+  p2: Vec3,
+  p3: Vec3,
+  n: Vec3,
+  matId: number,
+): void {
+  const base = m.positions.length / 3;
+  m.positions.push(
+    p0[0], p0[1], p0[2],
+    p1[0], p1[1], p1[2],
+    p2[0], p2[1], p2[2],
+    p3[0], p3[1], p3[2],
+  );
+  for (let i = 0; i < 4; i++) {
+    m.normals.push(n[0], n[1], n[2]);
+    m.uvs.push(matId, i % 2 === 0 ? 0.2 : 0.8);
+  }
+  m.indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+}
+
+function rotZ(p: Vec3, a: number): Vec3 {
+  if (Math.abs(a) < 1e-6) return p;
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return [p[0] * c - p[1] * s, p[0] * s + p[1] * c, p[2]];
+}
+
+function addBoxPart(
+  m: MutableMeshData,
+  cx: number,
+  cy: number,
+  cz: number,
+  sx: number,
+  sy: number,
+  sz: number,
+  matId: number,
+  rotZRad = 0,
+): void {
+  const hx = sx * 0.5;
+  const hy = sy * 0.5;
+  const hz = sz * 0.5;
+  const faces: Array<{ corners: [Vec3, Vec3, Vec3, Vec3]; n: Vec3 }> = [
+    {
+      corners: [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]],
+      n: [0, 0, 1],
+    },
+    {
+      corners: [[-hx, hy, -hz], [hx, hy, -hz], [hx, -hy, -hz], [-hx, -hy, -hz]],
+      n: [0, 0, -1],
+    },
+    {
+      corners: [[hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz], [hx, -hy, hz]],
+      n: [1, 0, 0],
+    },
+    {
+      corners: [[-hx, hy, -hz], [-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz]],
+      n: [-1, 0, 0],
+    },
+    {
+      corners: [[-hx, hy, -hz], [hx, hy, -hz], [hx, hy, hz], [-hx, hy, hz]],
+      n: [0, 1, 0],
+    },
+    {
+      corners: [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, -hy, hz], [hx, -hy, hz]],
+      n: [0, -1, 0],
+    },
+  ];
+  for (const f of faces) {
+    const c0 = rotZ(f.corners[0], rotZRad);
+    const c1 = rotZ(f.corners[1], rotZRad);
+    const c2 = rotZ(f.corners[2], rotZRad);
+    const c3 = rotZ(f.corners[3], rotZRad);
+    const nr = rotZ(f.n, rotZRad);
+    pushMeshQuad(
+      m,
+      [cx + c0[0], cy + c0[1], cz + c0[2]],
+      [cx + c1[0], cy + c1[1], cz + c1[2]],
+      [cx + c2[0], cy + c2[1], cz + c2[2]],
+      [cx + c3[0], cy + c3[1], cz + c3[2]],
+      nr,
+      matId,
+    );
+  }
+}
+
+function addCylinderPart(
+  m: MutableMeshData,
+  p0: Vec3,
+  p1: Vec3,
+  radius: number,
+  segments: number,
+  matId: number,
+): void {
+  const dx = p1[0] - p0[0];
+  const dy = p1[1] - p0[1];
+  const dz = p1[2] - p0[2];
+  const len = Math.hypot(dx, dy, dz) || 1;
+  const ax: Vec3 = [dx / len, dy / len, dz / len];
+  const ref: Vec3 = Math.abs(ax[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const uxRaw: Vec3 = [
+    ref[1] * ax[2] - ref[2] * ax[1],
+    ref[2] * ax[0] - ref[0] * ax[2],
+    ref[0] * ax[1] - ref[1] * ax[0],
+  ];
+  const uLen = Math.hypot(uxRaw[0], uxRaw[1], uxRaw[2]) || 1;
+  const uVec: Vec3 = [uxRaw[0] / uLen, uxRaw[1] / uLen, uxRaw[2] / uLen];
+  const vVec: Vec3 = [
+    ax[1] * uVec[2] - ax[2] * uVec[1],
+    ax[2] * uVec[0] - ax[0] * uVec[2],
+    ax[0] * uVec[1] - ax[1] * uVec[0],
+  ];
+
+  const baseIdx = m.positions.length / 3;
+  for (let i = 0; i <= segments; i++) {
+    const t = (i / segments) * Math.PI * 2;
+    const ct = Math.cos(t);
+    const st = Math.sin(t);
+    const nx = uVec[0] * ct + vVec[0] * st;
+    const ny = uVec[1] * ct + vVec[1] * st;
+    const nz = uVec[2] * ct + vVec[2] * st;
+    m.positions.push(
+      p0[0] + nx * radius, p0[1] + ny * radius, p0[2] + nz * radius,
+      p1[0] + nx * radius, p1[1] + ny * radius, p1[2] + nz * radius,
+    );
+    m.normals.push(nx, ny, nz, nx, ny, nz);
+    m.uvs.push(matId, 0.3, matId, 0.7);
+  }
+  for (let i = 0; i < segments; i++) {
+    const b = baseIdx + i * 2;
+    m.indices.push(b, b + 1, b + 3, b, b + 3, b + 2);
+  }
+  // End caps
+  const c0Idx = m.positions.length / 3;
+  m.positions.push(p0[0], p0[1], p0[2], p1[0], p1[1], p1[2]);
+  m.normals.push(-ax[0], -ax[1], -ax[2], ax[0], ax[1], ax[2]);
+  m.uvs.push(matId, 0.5, matId, 0.5);
+  for (let i = 0; i < segments; i++) {
+    const b = baseIdx + i * 2;
+    m.indices.push(c0Idx, b + 2, b);
+    m.indices.push(c0Idx + 1, b + 1, b + 3);
+  }
+}
+
+function addParabolicDishPart(
+  m: MutableMeshData,
+  center: Vec3,
+  dir: Vec3,
+  radius: number,
+  depth: number,
+  segments: number,
+  matId: number,
+): void {
+  const dLen = Math.hypot(dir[0], dir[1], dir[2]) || 1;
+  const ax: Vec3 = [dir[0] / dLen, dir[1] / dLen, dir[2] / dLen];
+  const ref: Vec3 = Math.abs(ax[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+  const uxRaw: Vec3 = [
+    ref[1] * ax[2] - ref[2] * ax[1],
+    ref[2] * ax[0] - ref[0] * ax[2],
+    ref[0] * ax[1] - ref[1] * ax[0],
+  ];
+  const uLen = Math.hypot(uxRaw[0], uxRaw[1], uxRaw[2]) || 1;
+  const uVec: Vec3 = [uxRaw[0] / uLen, uxRaw[1] / uLen, uxRaw[2] / uLen];
+  const vVec: Vec3 = [
+    ax[1] * uVec[2] - ax[2] * uVec[1],
+    ax[2] * uVec[0] - ax[0] * uVec[2],
+    ax[0] * uVec[1] - ax[1] * uVec[0],
+  ];
+
+  const rings = 4;
+  const baseIdx = m.positions.length / 3;
+  m.positions.push(center[0], center[1], center[2]);
+  m.normals.push(ax[0], ax[1], ax[2]);
+  m.uvs.push(matId, 0.5);
+
+  for (let r = 1; r <= rings; r++) {
+    const frac = r / rings;
+    const rad = radius * frac;
+    const dz = depth * frac * frac;
+    for (let s = 0; s <= segments; s++) {
+      const ang = (s / segments) * Math.PI * 2;
+      const ca = Math.cos(ang);
+      const sa = Math.sin(ang);
+      const px = center[0] + (uVec[0] * ca + vVec[0] * sa) * rad + ax[0] * dz;
+      const py = center[1] + (uVec[1] * ca + vVec[1] * sa) * rad + ax[1] * dz;
+      const pz = center[2] + (uVec[2] * ca + vVec[2] * sa) * rad + ax[2] * dz;
+      const nrmX = ax[0] - (uVec[0] * ca + vVec[0] * sa) * 0.28 * frac;
+      const nrmY = ax[1] - (uVec[1] * ca + vVec[1] * sa) * 0.28 * frac;
+      const nrmZ = ax[2] - (uVec[2] * ca + vVec[2] * sa) * 0.28 * frac;
+      const nl = Math.hypot(nrmX, nrmY, nrmZ) || 1;
+      m.positions.push(px, py, pz);
+      m.normals.push(nrmX / nl, nrmY / nl, nrmZ / nl);
+      m.uvs.push(matId, frac);
+    }
+  }
+  const stride = segments + 1;
+  for (let s = 0; s < segments; s++) {
+    m.indices.push(baseIdx, baseIdx + 1 + s, baseIdx + 2 + s);
+  }
+  for (let r = 1; r < rings; r++) {
+    const r0 = baseIdx + 1 + (r - 1) * stride;
+    const r1 = r0 + stride;
+    for (let s = 0; s < segments; s++) {
+      m.indices.push(r0 + s, r1 + s, r1 + s + 1, r0 + s, r1 + s + 1, r0 + s + 1);
+    }
+  }
+}
+
+function finalizeMutableMesh(m: MutableMeshData): IndexedMesh {
+  return {
+    positions: new Float32Array(m.positions),
+    normals: new Float32Array(m.normals),
+    uvs: new Float32Array(m.uvs),
+    indices: new Uint16Array(m.indices),
+    vertexCount: m.positions.length / 3,
+    indexCount: m.indices.length,
+  };
+}
+
+/**
+ * Generates irregular, cratered 3D rocky polyhedron meshes for asteroids, comet nuclei,
+ * and non-spherical moons (Phobos, Deimos).
+ */
+export function buildAsteroidMesh(seedOffset = 1.3): IndexedMesh {
+  const latBands = 14;
+  const lonBands = 20;
+  const positions: number[] = [];
+  const uvs: number[] = [];
+  const indices: number[] = [];
+
+  for (let lat = 0; lat <= latBands; lat++) {
+    const v = lat / latBands;
+    const phi = (0.5 - v) * Math.PI;
+    const cp = Math.cos(phi);
+    const sp = Math.sin(phi);
+    for (let lon = 0; lon <= lonBands; lon++) {
+      const u = lon / lonBands;
+      const theta = (u - 0.5) * Math.PI * 2;
+      const dx = cp * Math.cos(theta);
+      const dy = cp * Math.sin(theta);
+      const dz = sp;
+
+      // Triaxial potato deformation + giant crater dimples
+      const lumpy =
+        1.0 +
+        0.18 * Math.sin(dx * 3.4 + seedOffset) * Math.cos(dy * 2.9 - seedOffset) +
+        0.11 * Math.cos(dz * 5.2 + dx * 4.1) -
+        0.16 * Math.exp(-Math.pow(Math.hypot(dx - 0.65, dy - 0.25, dz - 0.35) / 0.42, 2)) -
+        0.12 * Math.exp(-Math.pow(Math.hypot(dx + 0.55, dy + 0.45, dz + 0.2) / 0.35, 2));
+
+      positions.push(dx * 1.28 * lumpy, dy * 0.92 * lumpy, dz * 0.72 * lumpy);
+      uvs.push(u, v);
+    }
+  }
+
+  const stride = lonBands + 1;
+  for (let lat = 0; lat < latBands; lat++) {
+    for (let lon = 0; lon < lonBands; lon++) {
+      const a = lat * stride + lon;
+      const b = a + stride;
+      const c = a + 1;
+      const d = b + 1;
+      indices.push(a, b, c, c, b, d);
+    }
+  }
+
+  // Smooth vertex normals recomputed from deformed triangle geometry
+  const normals = new Array<number>(positions.length).fill(0);
+  for (let i = 0; i < indices.length; i += 3) {
+    const i0 = (indices[i] ?? 0) * 3;
+    const i1 = (indices[i + 1] ?? 0) * 3;
+    const i2 = (indices[i + 2] ?? 0) * 3;
+    const ax = (positions[i1] ?? 0) - (positions[i0] ?? 0);
+    const ay = (positions[i1 + 1] ?? 0) - (positions[i0 + 1] ?? 0);
+    const az = (positions[i1 + 2] ?? 0) - (positions[i0 + 2] ?? 0);
+    const bx = (positions[i2] ?? 0) - (positions[i0] ?? 0);
+    const by = (positions[i2 + 1] ?? 0) - (positions[i0 + 1] ?? 0);
+    const bz = (positions[i2 + 2] ?? 0) - (positions[i0 + 2] ?? 0);
+    const nx = ay * bz - az * by;
+    const ny = az * bx - ax * bz;
+    const nz = ax * by - ay * bx;
+    for (const idx of [i0, i1, i2]) {
+      normals[idx] = (normals[idx] ?? 0) + nx;
+      normals[idx + 1] = (normals[idx + 1] ?? 0) + ny;
+      normals[idx + 2] = (normals[idx + 2] ?? 0) + nz;
+    }
+  }
+  for (let i = 0; i < normals.length; i += 3) {
+    const nx = normals[i] ?? 0;
+    const ny = normals[i + 1] ?? 0;
+    const nz = normals[i + 2] ?? 1;
+    const l = Math.hypot(nx, ny, nz) || 1;
+    normals[i] = nx / l;
+    normals[i + 1] = ny / l;
+    normals[i + 2] = nz / l;
+  }
+
+  return {
+    positions: new Float32Array(positions),
+    normals: new Float32Array(normals),
+    uvs: new Float32Array(uvs),
+    indices: new Uint16Array(indices),
+    vertexCount: positions.length / 3,
+    indexCount: indices.length,
+  };
+}
+
+/**
+ * Builds distinct multi-part 3D spacecraft & satellite meshes encoded with per-part PBR material IDs
+ * in uv.x: 0.1=titanium/aluminum, 0.3=gold Kapton foil, 0.5=cobalt solar array, 0.7=white thermal,
+ * 0.9=matte carbon/optics.
+ */
+export function buildCraftMesh(kind: Exclude<CraftModelKind, 'asteroid'>): IndexedMesh {
+  const m: MutableMeshData = { positions: [], normals: [], uvs: [], indices: [] };
+
+  if (kind === 'iss') {
+    // Integrated Main Truss S6-P6 + SARJ Rotary Joints + USOS/ROS Pressurized Module Spine + 8 SAW Wings + iROSA + Radiators + Cupola
+    addBoxPart(m, 0, 0, 0, 2.75, 0.11, 0.11, 0.1);
+    addCylinderPart(m, [-0.54, -0.09, 0], [-0.54, 0.09, 0], 0.12, 10, 0.3); // Port SARJ ring
+    addCylinderPart(m, [0.54, -0.09, 0], [0.54, 0.09, 0], 0.12, 10, 0.3); // Starboard SARJ ring
+    // Pressurized Spine: Zvezda -> Zarya -> Unity -> Destiny -> Harmony + Docked Dragon/Soyuz
+    addCylinderPart(m, [0, -0.92, -0.03], [0, -0.45, -0.03], 0.13, 12, 0.7);
+    addCylinderPart(m, [0, -0.45, -0.02], [0, 0.92, -0.02], 0.15, 12, 0.7);
+    addCylinderPart(m, [0, 0.92, -0.02], [0, 1.18, -0.02], 0.09, 10, 0.3); // Docked Crew Dragon nose
+    // Perpendicular Labs: Columbus (Starboard) & Kibo (Port) + JEM Exposed Platform
+    addCylinderPart(m, [-0.62, 0.34, -0.03], [0.56, 0.34, -0.03], 0.13, 10, 0.7);
+    addBoxPart(m, -0.78, 0.34, -0.04, 0.28, 0.22, 0.08, 0.1);
+    // Node-3 Tranquility & Cupola nadir window ring
+    addBoxPart(m, 0.24, -0.14, -0.08, 0.24, 0.16, 0.14, 0.7);
+    addCylinderPart(m, [0.24, -0.14, -0.16], [0.24, -0.14, -0.22], 0.07, 7, 0.5);
+    addBoxPart(m, 0, -0.12, 0.12, 0.19, 0.26, 0.12, 0.3); // Gold Kapton avionics bay
+    // 4 pairs of huge double-sided Photovoltaic SAW Wings with central masts + overlaid iROSA roll-out wings
+    for (const wx of [-1.22, -0.88, 0.88, 1.22]) {
+      addCylinderPart(m, [wx, -1.04, 0.02], [wx, 1.04, 0.02], 0.018, 6, 0.1);
+      addBoxPart(m, wx, 0.58, 0.02, 0.24, 0.94, 0.024, 0.5);
+      addBoxPart(m, wx, -0.58, 0.02, 0.24, 0.94, 0.024, 0.5);
+      // Upgraded Roll-Out Solar Arrays (iROSA)
+      addBoxPart(m, wx, 0.44, 0.042, 0.16, 0.46, 0.016, 0.5);
+    }
+    // Triple-panel Thermal Control Radiator Arrays (P1/S1/P4/S4)
+    for (const rx of [-0.46, -0.28, 0.28, 0.46]) {
+      addBoxPart(m, rx, -0.44, 0.09, 0.12, 0.54, 0.02, 0.7);
+    }
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'tiangong') {
+    // Tianhe core cylinder + T-junction Wentian/Mengtian lab modules + wide dual solar wings
+    addCylinderPart(m, [0, -0.85, 0], [0, 0.85, 0], 0.15, 10, 0.7);
+    addCylinderPart(m, [-0.72, 0.25, 0], [0.72, 0.25, 0], 0.13, 10, 0.7);
+    addBoxPart(m, 0, -0.35, 0.12, 0.24, 0.3, 0.12, 0.3);
+    addBoxPart(m, -1.15, 0.25, 0, 0.75, 0.44, 0.025, 0.5);
+    addBoxPart(m, 1.15, 0.25, 0, 0.75, 0.44, 0.025, 0.5);
+    addBoxPart(m, -0.62, -0.62, 0, 0.82, 0.28, 0.025, 0.5);
+    addBoxPart(m, 0.62, -0.62, 0, 0.82, 0.28, 0.025, 0.5);
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'jwst') {
+    // 5-Layer Kite/Diamond Kapton Sunshield Membranes (narrow prow at +X, wide stern at -X)
+    for (let layer = 0; layer < 5; layer++) {
+      const s = 1.0 - layer * 0.045;
+      const zOff = -0.24 + layer * 0.042;
+      addBoxPart(m, -0.05, 0, zOff, 1.92 * s, 1.16 * s, 0.015, layer === 0 ? 0.3 : 0.7, 0.785);
+    }
+    // Sunshield spreader unit booms
+    addCylinderPart(m, [-0.95, 0, -0.15], [0.95, 0, -0.15], 0.025, 6, 0.9);
+    addCylinderPart(m, [-0.05, -0.78, -0.15], [-0.05, 0.78, -0.15], 0.025, 6, 0.9);
+    // Spacecraft bus + solar array paddle underneath sunshield + aft momentum trim flap
+    addBoxPart(m, -0.06, 0, -0.38, 0.38, 0.38, 0.22, 0.3);
+    addBoxPart(m, -0.82, 0, -0.28, 0.45, 0.18, 0.02, 0.5);
+    // Optical backplane + ISIM instrument cryostat behind primary mirror
+    addBoxPart(m, -0.22, 0, 0.36, 0.22, 0.68, 0.54, 0.9);
+    // All 18 Beryllium-Gold Hexagonal Primary Mirror Segments (Ring 1 = 6 hexes, Ring 2 = 12 hexes) around dark Cassegrain baffle
+    addCylinderPart(m, [-0.05, 0, 0.36], [0.09, 0, 0.36], 0.11, 8, 0.9); // Central black aft optics collimator
+    const hexR = 0.115;
+    const step = 0.215;
+    for (let r = 1; r <= 2; r++) {
+      const count = 6 * r;
+      for (let idx = 0; idx < count; idx++) {
+        // Compute exact 2-ring hex grid coordinates
+        const side = Math.floor(idx / r);
+        const posInSide = idx % r;
+        const a0 = (side * Math.PI) / 3;
+        const a1 = ((side + 2) * Math.PI) / 3;
+        const py = r * step * Math.cos(a0) + posInSide * step * Math.cos(a1);
+        const pz = r * step * Math.sin(a0) + posInSide * step * Math.sin(a1);
+        // JWST leaves top/bottom corner gaps naturally matched by 18 segments in 2 rings (6 + 12)
+        addCylinderPart(m, [-0.02, py, 0.36 + pz], [0.06, py, 0.36 + pz], hexR, 6, 0.3);
+      }
+    }
+    // Carbon-composite Secondary Mirror Tripod Struts converging at +X focus
+    addCylinderPart(m, [0.06, 0.46, 0.38], [0.74, 0, 0.38], 0.026, 6, 0.9);
+    addCylinderPart(m, [0.06, -0.46, 0.38], [0.74, 0, 0.38], 0.026, 6, 0.9);
+    addCylinderPart(m, [0.03, 0, 0.86], [0.74, 0, 0.38], 0.026, 6, 0.9);
+    addCylinderPart(m, [0.7, 0, 0.38], [0.8, 0, 0.38], 0.115, 10, 0.1);
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'hst') {
+    // Anodized aluminum telescope cylinder + aft avionics shroud rings + open 45-deg optical aperture flap + twin S-band antennas
+    addCylinderPart(m, [0, -0.82, 0], [0, 0.74, 0], 0.32, 16, 0.1);
+    addCylinderPart(m, [0, -0.85, 0], [0, -0.35, 0], 0.38, 16, 0.7);
+    addCylinderPart(m, [0, -0.35, 0], [0, -0.28, 0], 0.35, 14, 0.3); // gold foil instrumentation bay collar
+    addBoxPart(m, 0, 0.86, 0.2, 0.56, 0.38, 0.035, 0.1); // hinged aperture door open
+    addCylinderPart(m, [0, 0.72, 0], [0, 0.76, 0], 0.28, 14, 0.9); // dark OTA interior
+    addCylinderPart(m, [-0.34, 0.15, 0.1], [-0.34, 0.15, 0.58], 0.02, 6, 0.7); // S-band HGA mast
+    addParabolicDishPart(m, [-0.34, 0.15, 0.58], [0, 0, 1], 0.16, 0.05, 10, 0.7);
+    addBoxPart(m, -1.08, -0.08, 0, 1.38, 0.4, 0.025, 0.5);
+    addBoxPart(m, 1.08, -0.08, 0, 1.38, 0.4, 0.025, 0.5);
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'voyager') {
+    // 3.7m White Parabolic HGA Dish + Subreflector Tripod + Decagonal Gold Bus + Golden Record + RTG Boom + 13m Mag Boom
+    addParabolicDishPart(m, [0, 0, 0.24], [0, 0, 1], 0.8, 0.23, 18, 0.7);
+    addCylinderPart(m, [0, 0, 0.24], [0, 0, 0.64], 0.025, 6, 0.1);
+    addCylinderPart(m, [0.3, 0, 0.3], [0, 0, 0.64], 0.015, 5, 0.1);
+    addCylinderPart(m, [-0.3, 0, 0.3], [0, 0, 0.64], 0.015, 5, 0.1);
+    addCylinderPart(m, [0, 0, -0.2], [0, 0, 0.2], 0.36, 10, 0.9); // dark louvers decagonal bus
+    addCylinderPart(m, [0, -0.37, 0], [0, -0.4, 0], 0.13, 14, 0.3); // Voyager Golden Record plaque!
+    addCylinderPart(m, [0.22, 0, -0.04], [1.48, -0.26, -0.24], 0.065, 8, 0.9); // MHW-RTG finned boom
+    addCylinderPart(m, [-0.22, 0, -0.02], [-1.68, 0.2, 0.14], 0.024, 6, 0.1); // 13m magnetometer boom
+    addBoxPart(m, -0.58, -0.45, -0.05, 0.34, 0.22, 0.18, 0.1); // Science scan platform
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'juno') {
+    // Central hexagonal titanium vault + three massive 120-deg solar paddles
+    addCylinderPart(m, [0, 0, -0.22], [0, 0, 0.26], 0.36, 6, 0.3);
+    addParabolicDishPart(m, [0, 0, 0.28], [0, 0, 1], 0.3, 0.08, 12, 0.7);
+    for (let arm = 0; arm < 3; arm++) {
+      const ang = (arm * Math.PI * 2) / 3;
+      const cx = Math.cos(ang) * 1.02;
+      const cy = Math.sin(ang) * 1.02;
+      addBoxPart(m, cx, cy, 0, 1.32, 0.36, 0.03, 0.5, ang);
+    }
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'psp') {
+    // Sun-skimming hexagonal carbon-composite TPS heat shield + shadowed cooling radiators & gold bus
+    addCylinderPart(m, [0, 0, 0.26], [0, 0, 0.38], 0.72, 6, 0.9); // black C-C heat shield
+    addCylinderPart(m, [0, 0, 0.21], [0, 0, 0.26], 0.7, 6, 0.7); // white shield backing
+    addCylinderPart(m, [0, 0, -0.35], [0, 0, 0.2], 0.28, 6, 0.3); // shielded bus
+    addBoxPart(m, -0.44, 0, -0.1, 0.42, 0.22, 0.03, 0.5, 0.35);
+    addBoxPart(m, 0.44, 0, -0.1, 0.42, 0.22, 0.03, 0.5, -0.35);
+    addCylinderPart(m, [0, 0, 0.38], [0.95, 0.95, 0.55], 0.02, 5, 0.1);
+    addCylinderPart(m, [0, 0, 0.38], [-0.95, 0.95, 0.55], 0.02, 5, 0.1);
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'starlink') {
+    // Flat chassis slab + tall upright single-blade solar shark-fin
+    addBoxPart(m, 0, 0, -0.08, 0.85, 0.55, 0.09, 0.9);
+    addBoxPart(m, 0, 0, -0.14, 0.65, 0.42, 0.04, 0.1);
+    addBoxPart(m, 0, 0.06, 0.68, 0.82, 0.03, 1.38, 0.5);
+    return finalizeMutableMesh(m);
+  }
+
+  if (kind === 'radar_dish') {
+    // SAR / Earth-observation satellite with gold Kapton bus, boom, & large golden-mesh radar dish
+    addBoxPart(m, -0.25, 0, 0, 0.48, 0.42, 0.55, 0.3);
+    addBoxPart(m, -0.25, -0.82, 0, 0.36, 1.05, 0.03, 0.5);
+    addBoxPart(m, -0.25, 0.82, 0, 0.36, 1.05, 0.03, 0.5);
+    addCylinderPart(m, [0, 0, 0.1], [0.78, 0, 0.24], 0.04, 6, 0.1);
+    addParabolicDishPart(m, [0.85, 0, 0.2], [0.35, 0, -0.92], 0.72, 0.2, 14, 0.3);
+    return finalizeMutableMesh(m);
+  }
+
+  // Default: Detailed Kapton-gold bus + nadir sensor cone + dual articulated photovoltaic arrays
+  addBoxPart(m, 0, 0, 0, 0.48, 0.48, 0.58, 0.3);
+  addCylinderPart(m, [0, 0, -0.29], [0, 0, -0.45], 0.16, 10, 0.9);
+  addParabolicDishPart(m, [0, 0, 0.3], [0, 0, 1], 0.26, 0.08, 10, 0.7);
+  addBoxPart(m, -0.92, 0, 0.05, 1.18, 0.42, 0.03, 0.5);
+  addBoxPart(m, 0.92, 0, 0.05, 1.18, 0.42, 0.03, 0.5);
+  return finalizeMutableMesh(m);
 }

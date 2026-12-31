@@ -3,7 +3,13 @@ import '@testing-library/jest-dom/vitest';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { BASELINE_SPACE_OBJECTS, CURATED_CAPTURED_PHOTOS } from '@helios/astro-core';
+import {
+  BASELINE_SPACE_OBJECTS,
+  CURATED_CAPTURED_PHOTOS,
+  getWorldRotationHours,
+  PLANETARY_SURFACE_ENVIRONMENTS,
+  PLANETARY_SURFACE_LANDMARKS,
+} from '@helios/astro-core';
 import { CapturedGalleryPanel } from '../src/features/CapturedGalleryPanel.js';
 import { CommandSearchModal } from '../src/features/CommandSearchModal.js';
 import { ComparePanel } from '../src/features/ComparePanel.js';
@@ -45,6 +51,7 @@ import {
   buildGalacticNebulaBand,
   buildSpectralStarfield,
   buildStellarCoronaAndSpikes,
+  isRelativisticBlackHole,
 } from '../src/visualization/spaceEngineLayers.js';
 import { propagateBatchSync } from '../src/workers/orbitWorker.js';
 
@@ -133,6 +140,15 @@ describe('@helios/web UI components', () => {
     expect(screen.getByRole('img', { name: /Saturn/i })).toBeInTheDocument();
 
     rerender(<ObjectVisualCard object={apophis} mediaItems={[]} isLoadingMedia={false} />);
+    expect(screen.getByRole('img', { name: /99942 Apophis/i })).toBeInTheDocument();
+
+    rerender(
+      <ObjectVisualCard
+        object={{ ...apophis, imageUrl: undefined }}
+        mediaItems={[]}
+        isLoadingMedia={false}
+      />,
+    );
     expect(screen.getByLabelText(/Visual representation of 99942 Apophis/i)).toBeInTheDocument();
 
     rerender(
@@ -613,5 +629,27 @@ describe('@helios/web UI components', () => {
     expect(shareUrl).toContain('yaw=25.0');
     useUiStore.getState().setFlightMode('orbit');
     useUiStore.getState().setCutawayMode(false);
+  });
+
+  it('excludes Earth-orbit X-ray telescopes from black-hole rendering and provides real explored landmarks/environments', () => {
+    const xrism = BASELINE_SPACE_OBJECTS.find((o) => o.id === 'sat-xrism');
+    const sgra = BASELINE_SPACE_OBJECTS.find((o) => o.id === 'ds-sgra');
+    expect(xrism).toBeDefined();
+    expect(sgra).toBeDefined();
+    if (xrism) expect(isRelativisticBlackHole(xrism)).toBe(false);
+    if (sgra) expect(isRelativisticBlackHole(sgra)).toBe(true);
+
+    const marsSites = PLANETARY_SURFACE_LANDMARKS['planet-mars'];
+    expect(marsSites?.some((s) => s.name.includes('Jezero Crater'))).toBe(true);
+    expect(marsSites?.some((s) => s.name.includes('Gale Crater'))).toBe(true);
+    expect(PLANETARY_SURFACE_ENVIRONMENTS['planet-mars']?.gravityMs2).toBeCloseTo(3.72, 2);
+    expect(getWorldRotationHours('planet-mars')).toBeCloseTo(24.6229, 3);
+    expect(getWorldRotationHours('planet-venus')).toBeLessThan(0);
+
+    // Real catalog imagery & exoplanet parent links
+    const trappist1e = BASELINE_SPACE_OBJECTS.find((o) => o.id === 'exo-trappist-1e');
+    expect(trappist1e?.parentId).toBe('star-trappist1');
+    expect(trappist1e?.imageUrl).toBeTruthy();
+    expect(BASELINE_SPACE_OBJECTS.every((o) => Boolean(o.imageUrl))).toBe(true);
   });
 });

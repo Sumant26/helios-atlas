@@ -68,6 +68,9 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
   const setDossierTab = useUiStore((s) => s.setDossierTab);
   const requestFocusZoom = useUiStore((s) => s.requestFocusZoom);
   const requestFlyTo = useUiStore((s) => s.requestFlyTo);
+  const enterSolarSystem = useUiStore((s) => s.enterSolarSystem);
+  const setActiveScale = useUiStore((s) => s.setActiveScale);
+  const standHere = useUiStore((s) => s.standHere);
   const cutawayMode = useUiStore((s) => s.cutawayMode);
   const toggleCutawayMode = useUiStore((s) => s.toggleCutawayMode);
   const setActiveView = useUiStore((s) => s.setActiveView);
@@ -320,7 +323,7 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
         </div>
 
         {/* Hairline Command Strip */}
-        <div className="mt-2.5 flex items-center gap-1 font-mono text-[10px]">
+        <div className="mt-2.5 flex flex-wrap items-center gap-1 font-mono text-[10px]">
           <button
             type="button"
             onClick={() => setTrackedObjectId(isTracked ? null : obj.id)}
@@ -356,14 +359,83 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
           >
             FLY TO
           </button>
-          {(obj.category === 'planet' || obj.category === 'moon' || obj.id === 'dwarf-pluto') && (
+          {(() => {
+            const matchesCoords = (a: SpaceObject, b: SpaceObject) =>
+              a.raDeg !== undefined &&
+              b.raDeg !== undefined &&
+              a.decDeg !== undefined &&
+              b.decDeg !== undefined &&
+              Math.abs(a.raDeg - b.raDeg) < 0.01 &&
+              Math.abs(a.decDeg - b.decDeg) < 0.01;
+            const exoHostId =
+              obj.category === 'exoplanet'
+                ? (obj.parentId ??
+                  objects.find((o) => o.category === 'star' && matchesCoords(o, obj))?.id ??
+                  null)
+                : null;
+            const hasExoChildren =
+              obj.category === 'star' &&
+              objects.some(
+                (o) => o.category === 'exoplanet' && (o.parentId === obj.id || matchesCoords(o, obj)),
+              );
+            const hasGalaxyChildren =
+              obj.category === 'galaxy' &&
+              (obj.id === 'gal-milky-way' || objects.some((o) => o.parentId === obj.id));
+            const hasMoons =
+              obj.category === 'moon' ||
+              objects.some((o) => o.category === 'moon' && o.parentId === obj.id);
+            const canFlyIntoSystem =
+              hasMoons || obj.id === 'sol' || hasGalaxyChildren || Boolean(exoHostId) || hasExoChildren;
+            if (!canFlyIntoSystem) return null;
+            return (
+              <button
+                type="button"
+                onClick={() => {
+                  if (obj.id === 'gal-milky-way') {
+                    setActiveScale('interstellar');
+                  } else if (hasGalaxyChildren) {
+                    enterSolarSystem(obj.id);
+                  } else if (obj.id === 'sol') {
+                    setActiveScale('solar_system');
+                  } else if (exoHostId) {
+                    enterSolarSystem(exoHostId);
+                  } else if (hasExoChildren) {
+                    enterSolarSystem(obj.id);
+                  } else {
+                    const targetSysId = obj.parentId ?? obj.id;
+                    requestFocusZoom(targetSysId, 3.2);
+                    requestFlyTo(targetSysId);
+                  }
+                }}
+                data-testid="focus-system-btn"
+                className="inline-flex items-center gap-1 border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 transition hover:bg-emerald-500/20"
+              >
+                <ZoomIn className="h-2.5 w-2.5" /> FLY INTO SYSTEM
+              </button>
+            );
+          })()}
+          {(obj.category === 'planet' ||
+            obj.category === 'moon' ||
+            obj.category === 'dwarf_planet') && (
             <button
               type="button"
-              onClick={() => requestFocusZoom(obj.parentId ?? obj.id, 3.2)}
-              data-testid="focus-system-btn"
-              className="inline-flex items-center gap-1 border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-emerald-300 transition hover:bg-emerald-500/20"
+              data-testid="dossier-stand-here-btn"
+              onClick={() => {
+                if (obj.id === 'planet-earth') {
+                  standHere(null);
+                  return;
+                }
+                const firstSite = (PLANETARY_SURFACE_LANDMARKS[obj.id] ?? [])[0];
+                standHere({
+                  bodyId: obj.id,
+                  label: firstSite ? `${obj.name} · ${firstSite.name}` : obj.name,
+                  latDeg: firstSite?.latDeg ?? 18.0,
+                  lonDeg: firstSite?.lonDeg ?? 0.0,
+                });
+              }}
+              className="border border-sky-500/40 bg-sky-500/10 px-2 py-0.5 text-sky-200 transition hover:bg-sky-500/20"
             >
-              <ZoomIn className="h-2.5 w-2.5" /> FOCUS SYSTEM
+              STAND HERE
             </button>
           )}
           {obj.parentId && (
@@ -847,9 +919,25 @@ export const ObjectDossierDrawer: React.FC<ObjectDossierDrawerProps> = ({
                           >
                             <div className="flex items-center justify-between gap-2">
                               <span className="font-sans font-medium text-slate-100">{site.name}</span>
-                              <span className="text-[9px] text-amber-300">
-                                {site.agency} • {site.year}
-                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <span className="text-[9px] text-amber-300">
+                                  {site.agency} • {site.year}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    standHere({
+                                      bodyId: obj.id,
+                                      label: `${obj.name} · ${site.name}`,
+                                      latDeg: site.latDeg,
+                                      lonDeg: site.lonDeg,
+                                    })
+                                  }
+                                  className="border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[8px] text-sky-200 hover:bg-sky-500/25"
+                                >
+                                  STAND HERE
+                                </button>
+                              </div>
                             </div>
                             <div className="mt-0.5 flex items-center justify-between text-[9px] text-slate-400">
                               <span>{site.notes}</span>

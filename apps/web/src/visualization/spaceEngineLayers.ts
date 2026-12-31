@@ -102,14 +102,20 @@ export function buildGalacticNebulaBand(count = 260): CloudParticlePoint[] {
 }
 
 export function isRelativisticBlackHole(obj: SpaceObject): boolean {
-  const hay = `${obj.id} ${obj.name} ${obj.summary}`.toLowerCase();
+  if (obj.category !== 'deep_sky' && obj.category !== 'galaxy' && obj.category !== 'star') {
+    return false;
+  }
+  const hay = `${obj.id} ${obj.name} ${obj.designation ?? ''}`.toLowerCase();
   return (
     hay.includes('black hole') ||
     hay.includes('sgr a*') ||
+    hay.includes('sagittarius a*') ||
     hay.includes('ton 618') ||
     hay.includes('m87*') ||
+    hay.includes('messier 87') ||
     hay.includes('cygnus x-1') ||
-    hay.includes('quasar')
+    hay.includes('quasar') ||
+    hay.includes('blazar')
   );
 }
 

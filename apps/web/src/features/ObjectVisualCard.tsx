@@ -16,7 +16,8 @@ interface ObjectVisualCardProps {
 
 const ProceduralSpaceVisual: React.FC<{ object: SpaceObject }> = ({ object }) => {
   const accent = object.colorHex;
-  const isRinged = object.id === 'planet-saturn' || object.id === 'planet-uranus';
+  const id = object.id.toLowerCase();
+  const isRinged = id === 'planet-saturn' || id === 'planet-uranus';
 
   return (
     <svg
@@ -65,25 +66,167 @@ const ProceduralSpaceVisual: React.FC<{ object: SpaceObject }> = ({ object }) =>
 
       {(object.category === 'spacecraft' || object.category === 'satellite') && (
         <g transform="translate(160 75)">
-          <rect x="-74" y="-14" width="48" height="28" rx="1" fill="#1d4ed8" stroke="#38bdf8" />
-          <rect x="26" y="-14" width="48" height="28" rx="1" fill="#1d4ed8" stroke="#38bdf8" />
-          <rect x="-18" y="-16" width="36" height="32" rx="2" fill="#eab308" stroke="#fef08a" />
-          <ellipse cx="0" cy="-24" rx="14" ry="5" fill="#e2e8f0" />
-          <line x1="0" y1="-16" x2="0" y2="-24" stroke="#cbd5e1" strokeWidth="1.5" />
+          {id === 'probe-jwst' ? (
+            <>
+              {/* 5-Layer Kite Kapton Sunshield Membranes */}
+              {[0, 1, 2, 3, 4].map((layer) => {
+                const dy = 12 - layer * 4;
+                const sc = 1 - layer * 0.05;
+                return (
+                  <polygon
+                    key={layer}
+                    points={`${(-105 * sc).toFixed(1)},${dy + 12} ${(0).toFixed(1)},${dy + 34} ${(105 * sc).toFixed(1)},${dy + 8} ${(18 * sc).toFixed(1)},${dy - 8}`}
+                    fill={layer === 0 ? '#a855f7' : layer % 2 === 1 ? '#e2e8f0' : '#cbd5e1'}
+                    fillOpacity={layer === 0 ? 0.35 : 0.72}
+                    stroke="#f1f5f9"
+                    strokeWidth="0.7"
+                  />
+                );
+              })}
+              {/* Optical Backplane & 18 Segmented Gold Hex Tiles */}
+              <polygon
+                points="0,-46 18,-36 18,-14 0,-4 -18,-14 -18,-36"
+                fill="#090d16"
+                stroke="#475569"
+                strokeWidth="1.2"
+              />
+              {(
+                [
+                  [0, -35],
+                  [8.5, -30],
+                  [8.5, -20],
+                  [0, -15],
+                  [-8.5, -20],
+                  [-8.5, -30],
+                  [0, -45],
+                  [17, -35],
+                  [17, -25],
+                  [17, -15],
+                  [0, -5],
+                  [-17, -15],
+                  [-17, -25],
+                  [-17, -35],
+                  [8.5, -40],
+                  [-8.5, -40],
+                  [8.5, -10],
+                  [-8.5, -10],
+                ] as Array<[number, number]>
+              ).map(([hx, hy], idx) => (
+                <polygon
+                  key={idx}
+                  points={`${hx},${hy - 4.2} ${hx + 3.6},${hy - 2.1} ${hx + 3.6},${hy + 2.1} ${hx},${hy + 4.2} ${hx - 3.6},${hy + 2.1} ${hx - 3.6},${hy - 2.1}`}
+                  fill="#f59e0b"
+                  stroke="#fef08a"
+                  strokeWidth="0.65"
+                />
+              ))}
+              <circle cx="0" cy="-25" r="3.4" fill="#020617" stroke="#94a3b8" strokeWidth="0.7" />
+              <line x1="0" y1="-45" x2="38" y2="-22" stroke="#cbd5e1" strokeWidth="1.4" />
+              <line x1="-15" y1="-12" x2="38" y2="-22" stroke="#cbd5e1" strokeWidth="1.4" />
+              <line x1="15" y1="-12" x2="38" y2="-22" stroke="#cbd5e1" strokeWidth="1.4" />
+              <circle cx="38" cy="-22" r="3.5" fill="#e2e8f0" />
+            </>
+          ) : id === 'sat-iss' || id === 'sat-tiangong' ? (
+            <>
+              <rect x="-118" y="-3" width="236" height="6" fill="#94a3b8" />
+              <circle cx="-42" cy="0" r="5" fill="#eab308" />
+              <circle cx="42" cy="0" r="5" fill="#eab308" />
+              {[-106, -84, 84, 106].map((wx) => (
+                <g key={wx}>
+                  <line x1={wx} y1="-52" x2={wx} y2="52" stroke="#cbd5e1" strokeWidth="1.1" />
+                  <rect x={wx - 9} y="-50" width="18" height="44" fill="#1e3a8a" stroke="#60a5fa" strokeWidth="0.8" />
+                  <rect x={wx - 6} y="-46" width="12" height="22" fill="#92400e" stroke="#f59e0b" strokeWidth="0.5" opacity="0.7" />
+                  <rect x={wx - 9} y="6" width="18" height="44" fill="#1e3a8a" stroke="#60a5fa" strokeWidth="0.8" />
+                </g>
+              ))}
+              {/* Louvered Radiators */}
+              {[-52, -34, 34, 52].map((rx) => (
+                <rect key={rx} x={rx - 5} y="8" width="10" height="28" fill="#f1f5f9" stroke="#94a3b8" strokeWidth="0.6" />
+              ))}
+              {/* Pressurized Spine & Perpendicular Modules + Docked Crew Craft */}
+              <rect x="-10" y="-36" width="20" height="72" rx="4" fill="#e2e8f0" stroke="#94a3b8" />
+              <rect x="-36" y="-13" width="72" height="14" rx="3" fill="#cbd5e1" stroke="#94a3b8" />
+              <polygon points="-5,-36 5,-36 3,-47 -3,-47" fill="#f8fafc" stroke="#64748b" strokeWidth="0.7" />
+              <circle cx="0" cy="-4" r="4" fill="#eab308" />
+            </>
+          ) : id === 'sat-hst' || /xrism|chandra|xmm|spitzer|astrosat|euclid/i.test(id) ? (
+            <>
+              <rect x="-16" y="-44" width="32" height="86" rx="4" fill="#cbd5e1" stroke="#e2e8f0" />
+              <ellipse cx="0" cy="-44" rx="16" ry="5" fill="#0f172a" stroke="#94a3b8" />
+              <polygon points="-16,-44 16,-44 22,-58 -10,-58" fill="#94a3b8" />
+              <rect x="-78" y="-12" width="58" height="24" fill="#1e3a8a" stroke="#60a5fa" />
+              <rect x="20" y="-12" width="58" height="24" fill="#1e3a8a" stroke="#60a5fa" />
+            </>
+          ) : id === 'probe-juno' ? (
+            <>
+              <circle cx="0" cy="0" r="14" fill="#eab308" stroke="#fef08a" />
+              <ellipse cx="0" cy="0" rx="10" ry="10" fill="#e2e8f0" />
+              {[0, 120, 240].map((deg) => (
+                <rect
+                  key={deg}
+                  x="16"
+                  y="-9"
+                  width="68"
+                  height="18"
+                  fill="#1e3a8a"
+                  stroke="#60a5fa"
+                  transform={`rotate(${deg})`}
+                />
+              ))}
+            </>
+          ) : id === 'probe-psp' || /solar-orbiter/i.test(id) ? (
+            <>
+              <polygon points="-38,-18 38,-18 46,-8 46,6 -46,6 -46,-8" fill="#1e293b" stroke="#94a3b8" />
+              <rect x="-18" y="6" width="36" height="28" fill="#eab308" stroke="#fef08a" />
+              <line x1="-22" y1="-18" x2="-58" y2="-42" stroke="#cbd5e1" strokeWidth="1.4" />
+              <line x1="22" y1="-18" x2="58" y2="-42" stroke="#cbd5e1" strokeWidth="1.4" />
+            </>
+          ) : /voyager|cassini|new-horizons|pioneer|rosetta/i.test(id) ? (
+            <>
+              <ellipse cx="0" cy="-14" rx="34" ry="16" fill="#f1f5f9" stroke="#cbd5e1" />
+              <line x1="0" y1="-14" x2="0" y2="-36" stroke="#94a3b8" strokeWidth="1.8" />
+              <rect x="-14" y="2" width="28" height="20" fill="#eab308" stroke="#fef08a" />
+              <line x1="14" y1="12" x2="78" y2="26" stroke="#475569" strokeWidth="4" />
+              <line x1="-14" y1="8" x2="-88" y2="-4" stroke="#94a3b8" strokeWidth="1.6" />
+            </>
+          ) : /nisar|eos-04|radarsat|alos|sentinel-1|aditya/i.test(id) ? (
+            <>
+              <rect x="-24" y="-12" width="28" height="26" fill="#eab308" stroke="#fef08a" />
+              <rect x="-22" y="-48" width="22" height="32" fill="#1e3a8a" stroke="#60a5fa" />
+              <rect x="-22" y="18" width="22" height="32" fill="#1e3a8a" stroke="#60a5fa" />
+              <line x1="4" y1="0" x2="46" y2="-10" stroke="#94a3b8" strokeWidth="2.4" />
+              <ellipse cx="56" cy="-10" rx="22" ry="30" fill="none" stroke="#facc15" strokeWidth="3" />
+              <ellipse cx="56" cy="-10" rx="19" ry="27" fill="#eab308" opacity="0.22" />
+            </>
+          ) : (
+            <>
+              <rect x="-74" y="-14" width="48" height="28" rx="1" fill="#1d4ed8" stroke="#38bdf8" />
+              <rect x="26" y="-14" width="48" height="28" rx="1" fill="#1d4ed8" stroke="#38bdf8" />
+              <rect x="-18" y="-16" width="36" height="32" rx="2" fill="#eab308" stroke="#fef08a" />
+              <ellipse cx="0" cy="-24" rx="14" ry="5" fill="#e2e8f0" />
+              <line x1="0" y1="-16" x2="0" y2="-24" stroke="#cbd5e1" strokeWidth="1.5" />
+            </>
+          )}
         </g>
       )}
 
       {(object.category === 'asteroid' || object.category === 'comet') && (
         <g transform="translate(160 75)">
           {object.category === 'comet' && (
-            <path d="M 10 -8 L 120 -36 L 120 22 L 10 8 Z" fill={accent} opacity="0.22" />
+            <>
+              <path d="M 8 -4 L 128 -44 L 126 -18 L 8 4 Z" fill="#38bdf8" opacity="0.32" />
+              <path d="M 8 -2 L 122 -12 L 116 26 L 8 10 Z" fill="#fde68a" opacity="0.24" />
+              <circle cx="0" cy="0" r="24" fill="#bae6fd" opacity="0.22" />
+            </>
           )}
           <path
-            d="M -28 -10 L -12 -26 L 16 -22 L 30 -2 L 22 20 L -6 26 L -26 14 Z"
+            d="M -30 -8 L -14 -24 L 14 -22 L 32 -4 L 24 18 L -4 25 L -26 15 Z"
             fill={`url(#glow-${object.id})`}
             stroke={accent}
             strokeWidth="1"
           />
+          <circle cx="-8" cy="-4" r="6" fill="#000000" opacity="0.28" />
+          <circle cx="10" cy="7" r="4" fill="#000000" opacity="0.24" />
         </g>
       )}
 
@@ -297,7 +440,18 @@ export const ObjectVisualCard: React.FC<ObjectVisualCardProps> = ({
     }
   }
   if (object.imageUrl && !candidates.some((c) => c.url === object.imageUrl)) {
-    candidates.push({ url: object.imageUrl, title: `${object.name} — NASA/JPL Imagery` });
+    candidates.push({ url: object.imageUrl, title: `${object.name} — NASA / Archive Imagery` });
+    candidates.push({
+      url: `/api/v1/proxy/image?url=${encodeURIComponent(object.imageUrl)}`,
+      title: `${object.name} — Verified Archive Imagery`,
+    });
+  }
+  if (object.raDeg !== undefined && object.decDeg !== undefined) {
+    const fov = object.category === 'constellation' ? 3.5 : object.category === 'galaxy' ? 0.35 : 0.25;
+    const dssUrl = `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=${encodeURIComponent('CDS/P/DSS2/color')}&ra=${object.raDeg.toFixed(5)}&dec=${object.decDeg.toFixed(5)}&fov=${fov}&width=640&height=360&format=jpg`;
+    if (!candidates.some((c) => c.url === dssUrl)) {
+      candidates.push({ url: dssUrl, title: `${object.name} — DSS2 Optical Sky Survey` });
+    }
   }
 
   const [failedUrls, setFailedUrls] = useState<string[]>([]);
@@ -456,6 +610,45 @@ export const ObjectVisualCard: React.FC<ObjectVisualCardProps> = ({
                 : 'GLSL SHADER'}
           </span>
         </div>
+      </div>
+
+      {/* Real Hardware, Orbital & Physical Telemetry Metadata Strip */}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/70 bg-[#03050a] px-2.5 py-1.5 font-mono text-[9px] text-slate-400">
+        {object.agency && (
+          <span>
+            AGENCY: <strong className="text-cyan-300">{object.agency}</strong>
+          </span>
+        )}
+        {object.launchDateIso && (
+          <span>
+            LAUNCH: <strong className="text-slate-200">{object.launchDateIso}</strong>
+          </span>
+        )}
+        {typeof object.massKg === 'number' && object.massKg > 0 && (
+          <span>
+            MASS:{' '}
+            <strong className="text-slate-200">
+              {object.massKg >= 1e9
+                ? `${object.massKg.toExponential(2)} kg`
+                : `${object.massKg.toLocaleString()} kg`}
+            </strong>
+          </span>
+        )}
+        {typeof object.radiusKm === 'number' && object.radiusKm > 0 && (
+          <span>
+            RADIUS: <strong className="text-slate-200">{object.radiusKm.toLocaleString()} km</strong>
+          </span>
+        )}
+        {typeof object.metrics.instruments === 'string' && (
+          <span className="truncate">
+            INSTRUMENTS: <strong className="text-amber-200">{object.metrics.instruments}</strong>
+          </span>
+        )}
+        {typeof object.metrics.payloads === 'string' && (
+          <span className="truncate">
+            PAYLOADS: <strong className="text-amber-200">{object.metrics.payloads}</strong>
+          </span>
+        )}
       </div>
 
       {supportsSensorCalc && object.raDeg !== undefined && object.decDeg !== undefined && (

@@ -737,7 +737,7 @@ export const SkyPassPanel: React.FC<SkyPassPanelProps> = ({ objects = BASELINE_S
                 onClick={() => setFlightMode('horizon')}
                 className="border border-cyan-400/60 bg-cyan-500/20 px-2 py-1 text-[9px] font-semibold text-cyan-100 hover:bg-cyan-500/30"
               >
-                STAND ON SURFACE 3D
+                STAND HERE (3D HORIZON)
               </button>
             </div>
             <PolarSkyDome

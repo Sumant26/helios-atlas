@@ -63,6 +63,7 @@ import { fetchSolarLiveTelemetry } from './adapters/solarLive.js';
 import { fetchLiveTelescopePointings } from './adapters/stsciPointing.js';
 import { lookupCities, type GeocodedCity } from './adapters/geocode.js';
 import { requestContextMiddleware } from './middleware/requestContext.js';
+import { fetchWithTimeoutAndRetry } from './resilience/circuitBreaker.js';
 import { createRateLimiter } from './middleware/rateLimiter.js';
 
 export interface AppDependencies {
@@ -88,6 +89,46 @@ const VALID_JOBS: ReadonlySet<string> = new Set([
 
 export function createApp(deps: AppDependencies): Hono {
   const app = new Hono();
+
+  const proxyImageCache = new Map<string, { contentType: string; data: ArrayBuffer }>();
+  const ALLOWED_IMAGE_PROXY_HOSTS = new Set([
+    'images-assets.nasa.gov',
+    'upload.wikimedia.org',
+    'commons.wikimedia.org',
+    'gibs.earthdata.nasa.gov',
+    'alasky.cds.unistra.fr',
+    'alaskybis.cds.unistra.fr',
+    'sdo.gsfc.nasa.gov',
+    'apod.nasa.gov',
+    'thespacedevs-prod.nyc3.digitaloceanspaces.com',
+  ]);
+
+  const BODY_TEXTURE_SEARCH: Record<string, string> = {
+    'planet-mars': 'Mars Viking MDIM21 ClrMosaic global 1024',
+    'moon-luna': 'LROC WAC global moon cylindrical map',
+    'planet-mercury': 'Mercury MESSENGER MDIS global map cylindrical',
+    'planet-venus': 'Venus Magellan radar global cylindrical map',
+    'planet-jupiter': 'Jupiter Cassini global cylindrical map',
+    'planet-saturn': 'Saturn map cylindrical Cassini',
+    'planet-uranus': 'Solarsystemscope texture 2k uranus',
+    'planet-neptune': 'Solarsystemscope texture 2k neptune',
+    'dwarf-pluto': 'Pluto New Horizons global cylindrical map',
+    'dwarf-ceres': 'Ceres Dawn HAMO global cylindrical map',
+    'moon-io': 'Io Galileo global cylindrical map',
+    'moon-europa': 'Europa Galileo Voyager global map',
+    'moon-ganymede': 'Ganymede Galileo global cylindrical map',
+    'moon-callisto': 'Callisto Galileo global cylindrical map',
+    'moon-titan': 'Titan Cassini ISS global map',
+    'moon-enceladus': 'Enceladus Cassini global map',
+    'moon-phobos': 'Phobos Viking Mars Express global map',
+    'moon-deimos': 'Deimos Viking orbiter global mosaic',
+    'moon-triton': 'Triton Voyager 2 global cylindrical map',
+    'moon-mimas': 'Mimas Cassini global cylindrical map',
+    'moon-rhea': 'Rhea Cassini global cylindrical map',
+    'dwarf-eris': 'Eris Keck Hubble plutoid illustration',
+    'dwarf-haumea': 'Haumea ring system fast rotator',
+    'dwarf-makemake': 'Makemake Kuiper belt dwarf planet',
+  };
 
   const allowedOrigins = deps.config.CORS_ORIGINS.split(',')
     .map((o) => o.trim())
@@ -495,6 +536,118 @@ export function createApp(deps: AppDependencies): Hono {
           : []);
       c.header('X-Cache', stale ? 'STALE' : 'BASELINE');
       return c.json({ items: fallback, cached: true, degraded: true });
+    }
+  });
+
+  // CORS-safe Image & Surface Texture Proxy for WebGL2 / Card Rendering
+  app.get('/api/v1/proxy/image', async (c) => {
+    const rawUrl = c.req.query('url') ?? '';
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      return c.json({ error: 'invalid_url', message: 'Invalid image URL' }, 400);
+    }
+    if (parsed.protocol !== 'https:' || !ALLOWED_IMAGE_PROXY_HOSTS.has(parsed.hostname)) {
+      return c.json({ error: 'forbidden_host', message: 'Host not in verified astronomy image allowlist' }, 403);
+    }
+
+    const cacheKey = parsed.toString();
+    const cached = proxyImageCache.get(cacheKey);
+    if (cached) {
+      c.header('Content-Type', cached.contentType);
+      c.header('Cache-Control', 'public, max-age=86400');
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.body(cached.data.slice(0));
+    }
+
+    try {
+      const upstream = await fetchWithTimeoutAndRetry(cacheKey, {
+        timeoutMs: Math.min(3500, deps.config.UPSTREAM_TIMEOUT_MS),
+        maxRetries: 0,
+        fetchImpl: deps.fetchImpl,
+      });
+      if (!upstream.ok) {
+        return c.json({ error: 'upstream_failed', status: upstream.status }, 502);
+      }
+      const ct = upstream.headers.get('content-type') ?? 'image/jpeg';
+      if (!ct.toLowerCase().startsWith('image/')) {
+        return c.json({ error: 'invalid_content_type' }, 415);
+      }
+      const buf = await upstream.arrayBuffer();
+      if (buf.byteLength > 8 * 1024 * 1024) {
+        return c.json({ error: 'image_too_large' }, 413);
+      }
+      if (proxyImageCache.size >= 96) {
+        const firstKey = proxyImageCache.keys().next().value;
+        if (firstKey) proxyImageCache.delete(firstKey);
+      }
+      proxyImageCache.set(cacheKey, { contentType: ct, data: buf });
+      c.header('Content-Type', ct);
+      c.header('Cache-Control', 'public, max-age=86400');
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.body(buf.slice(0));
+    } catch {
+      return c.json({ error: 'proxy_unavailable' }, 502);
+    }
+  });
+
+  // Real Equirectangular Planetary & Moon Surface Texture Provider (NASA GIBS / Wikimedia)
+  app.get('/api/v1/textures/body/:id', async (c) => {
+    const id = c.req.param('id').toLowerCase();
+    const cacheKey = `tex:${id}`;
+    const cached = proxyImageCache.get(cacheKey);
+    if (cached) {
+      c.header('Content-Type', cached.contentType);
+      c.header('Cache-Control', 'public, max-age=86400');
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.body(cached.data.slice(0));
+    }
+
+    let sourceUrl: string | null = null;
+    if (id === 'planet-earth') {
+      sourceUrl =
+        'https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=BlueMarble_ShadedRelief_Bathymetry&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=1024&HEIGHT=512';
+    } else if (BODY_TEXTURE_SEARCH[id]) {
+      const results = await fetchWikimediaMedia(
+        BODY_TEXTURE_SEARCH[id],
+        Math.min(3500, deps.config.UPSTREAM_TIMEOUT_MS),
+        deps.fetchImpl,
+      );
+      sourceUrl = results[0]?.thumbUrl ?? null;
+    }
+
+    if (!sourceUrl) {
+      const obj = deps.repo.getObjectById(id);
+      sourceUrl = obj?.imageUrl ?? null;
+    }
+    if (!sourceUrl) {
+      return c.json({ error: 'texture_not_found' }, 404);
+    }
+
+    try {
+      const res = await fetchWithTimeoutAndRetry(sourceUrl, {
+        timeoutMs: Math.min(3500, deps.config.UPSTREAM_TIMEOUT_MS),
+        maxRetries: 0,
+        fetchImpl: deps.fetchImpl,
+      });
+      if (!res.ok) return c.json({ error: 'upstream_texture_unavailable' }, 502);
+      const ct = res.headers.get('content-type') ?? 'image/jpeg';
+      if (!ct.toLowerCase().startsWith('image/')) {
+        return c.json({ error: 'invalid_texture_mime' }, 415);
+      }
+      const buf = await res.arrayBuffer();
+      if (proxyImageCache.size >= 96) {
+        const firstKey = proxyImageCache.keys().next().value;
+        if (firstKey) proxyImageCache.delete(firstKey);
+      }
+      proxyImageCache.set(cacheKey, { contentType: ct, data: buf });
+      c.header('Content-Type', ct);
+      c.header('Cache-Control', 'public, max-age=86400');
+      c.header('Access-Control-Allow-Origin', '*');
+      return c.body(buf.slice(0));
+    } catch {
+      return c.json({ error: 'texture_fetch_failed' }, 502);
     }
   });
 

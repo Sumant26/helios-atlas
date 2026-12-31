@@ -7,6 +7,8 @@ import {
   AU_IN_KM,
   CONSTELLATION_DEFINITIONS,
   CONSTELLATION_PAIRS,
+  PLANETARY_SURFACE_ENVIRONMENTS,
+  PLANETARY_SURFACE_LANDMARKS,
   buildCloseFlybyEncounterPath,
   buildEclipticPlanePoints,
   buildGalacticPlanePoints,
@@ -15,13 +17,14 @@ import {
   computeAuroraOvalRings,
   computeGmstRad,
   computeHohmannTransfer,
-  computeHorizonSkyBodies,
   computeSolarEclipseShadowInfo,
   computeSubsolarPoint,
+  computeWorldHorizonSkyBodies,
   equatorialToCartesian,
   equatorialToEcfUnit,
   formatLightTimeFromKm,
   getBodyInteriorProfile,
+  getWorldRotationHours,
   interpolateFlybyPositionLd,
   isSatelliteSunlitAt,
   propagateKeplerianAu,
@@ -63,6 +66,7 @@ import {
   isRelativisticBlackHole,
 } from './spaceEngineLayers.js';
 import {
+  type CraftModelKind,
   EARTH_3D_RADIUS,
   PLANETARY_AXIAL_TILT_DEG,
   buildDeepSpaceSkyboxCanvas,
@@ -136,6 +140,29 @@ function getDefaultCameraForScale(scale: UniverseScale): {
   return { target: [0, 0, 0], yawDeg: -32, pitchDeg: 24, distance: 215 };
 }
 
+function resolveCraftModelKind(obj: SpaceObject): CraftModelKind | undefined {
+  const id = obj.id.toLowerCase();
+  if (id === 'sat-iss') return 'iss';
+  if (id === 'sat-tiangong') return 'tiangong';
+  if (id === 'probe-jwst') return 'jwst';
+  if (id === 'sat-hst' || /xrism|chandra|xmm|spitzer|astrosat|euclid/i.test(id)) return 'hst';
+  if (id === 'probe-juno') return 'juno';
+  if (id === 'probe-psp' || /solar-orbiter/i.test(id)) return 'psp';
+  if (/voyager|cassini|new-horizons|pioneer|rosetta/i.test(id)) return 'voyager';
+  if (/starlink/i.test(id)) return 'starlink';
+  if (/nisar|eos-04|radarsat|alos|sentinel-1|aditya/i.test(id)) return 'radar_dish';
+  if (obj.category === 'satellite' || obj.category === 'spacecraft') return 'sat_wing';
+  if (
+    obj.category === 'asteroid' ||
+    obj.category === 'comet' ||
+    id === 'moon-phobos' ||
+    id === 'moon-deimos'
+  ) {
+    return 'asteroid';
+  }
+  return undefined;
+}
+
 function get3dPlanetRadius(obj: SpaceObject, isSelected: boolean): number {
   if (obj.id === 'sol') return 8.2;
   if (obj.id === 'planet-jupiter') return 5.4;
@@ -156,7 +183,8 @@ function get3dPlanetRadius(obj: SpaceObject, isSelected: boolean): number {
   if (obj.category === 'star') return Math.max(1.3, Math.min(4.0, 3.0 - (obj.magnitude ?? 2) * 0.25));
   if (obj.category === 'galaxy') return 2.8;
   if (obj.category === 'deep_sky') return 2.1;
-  if (obj.category === 'satellite') return isSelected ? 0.65 : 0.36;
+  if (obj.category === 'satellite') return isSelected ? 0.95 : 0.48;
+  if (obj.category === 'spacecraft') return isSelected ? 1.25 : 0.65;
   return isSelected ? 1.35 : 0.95;
 }
 
@@ -313,9 +341,12 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const enterSolarSystem = useUiStore((s) => s.enterSolarSystem);
   const exitSolarSystem = useUiStore((s) => s.exitSolarSystem);
   const focusZoomRequest = useUiStore((s) => s.focusZoomRequest);
+  const requestFocusZoom = useUiStore((s) => s.requestFocusZoom);
   const flyToRequest = useUiStore((s) => s.flyToRequest);
   const flightMode = useUiStore((s) => s.flightMode);
   const setFlightMode = useUiStore((s) => s.setFlightMode);
+  const horizonTarget = useUiStore((s) => s.horizonTarget);
+  const standHere = useUiStore((s) => s.standHere);
   const cutawayMode = useUiStore((s) => s.cutawayMode);
   const shareCameraPose = useUiStore((s) => s.shareCameraPose);
   const setShareCameraPose = useUiStore((s) => s.setShareCameraPose);
@@ -342,7 +373,9 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const [webglOk, setWebglOk] = useState(() => hasWebGL2Support());
   const [isDragging, setIsDragging] = useState(false);
   const [freeflySpeed, setFreeflySpeed] = useState(45);
-  const [horizonViewDeg, setHorizonViewDeg] = useState({ az: 180, el: 28 });
+  const [horizonViewDeg, setHorizonViewDeg] = useState({ az: 180, el: 4 });
+  const [horizonDetailsOpen, setHorizonDetailsOpen] = useState(true);
+  const [loadedRealBodySet, setLoadedRealBodySet] = useState<string[]>([]);
   const [shareCopied, setShareCopied] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -353,7 +386,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   const keysPressedRef = useRef<Set<string>>(new Set());
   const freeflySpeedRef = useRef(45);
   freeflySpeedRef.current = freeflySpeed;
-  const horizonPoseRef = useRef({ az: 180, el: 28 });
+  const horizonPoseRef = useRef({ az: 180, el: 4 });
   const seamlessScaleAtRef = useRef(0);
 
   // Smooth 3D perspective camera (current interpolated state vs desired goal state)
@@ -665,6 +698,40 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         altKm: live?.altKm,
       });
     }
+
+    // Separate L1/L2 / near-Earth spacecraft & Moon cleanly in schematic mode so 3D craft sit in open space
+    if (activeScale === 'solar_system' && solarScaleMode === 'schematic') {
+      const earthNode = nodes.find((n) => n.id === 'planet-earth');
+      if (earthNode) {
+        const [ex, ey, ez] = earthNode.scenePos;
+        let nearIdx = 0;
+        for (const n of nodes) {
+          if (
+            n.object.category !== 'spacecraft' &&
+            n.object.category !== 'satellite' &&
+            n.object.category !== 'asteroid'
+          ) {
+            continue;
+          }
+          const dx = n.scenePos[0] - ex;
+          const dy = n.scenePos[1] - ey;
+          const dz = n.scenePos[2] - ez;
+          const dist = Math.hypot(dx, dy, dz);
+          if (dist < 10.5) {
+            const slot = nearIdx++;
+            const ang = (slot * 2.39996) + (seedFromId(n.id) * 0.25); // Golden-angle separation around Earth
+            const ringDist = 8.5 + (slot % 3) * 3.2;
+            const zLift = ((slot % 5) - 2) * 1.4;
+            n.scenePos = [
+              ex + Math.cos(ang) * ringDist,
+              ey + Math.sin(ang) * ringDist,
+              ez + zLift,
+            ];
+          }
+        }
+      }
+    }
+
     return nodes;
   }, [
     inFocusedExoSystem,
@@ -1006,12 +1073,89 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   ]);
 
   const horizonSky = useMemo(() => {
-    if (flightMode !== 'horizon' || activeScale !== 'earth_orbit') return null;
-    const latDeg = activeCity?.lat ?? 12.9716;
-    const lonDeg = activeCity?.lon ?? 77.5946;
-    const gmstRad = computeGmstRad(simTimeMs);
-    const surf = computeSurfaceObserverPose(latDeg, lonDeg, 0, 0);
-    const report = computeHorizonSkyBodies(latDeg, lonDeg, simTimeMs);
+    if (flightMode !== 'horizon') return null;
+
+    const targetBodyId = horizonTarget?.bodyId ?? 'planet-earth';
+    if (targetBodyId === 'planet-earth' && activeScale === 'earth_orbit') {
+      const latDeg = horizonTarget?.latDeg ?? activeCity?.lat ?? 12.9716;
+      const lonDeg = horizonTarget?.lonDeg ?? activeCity?.lon ?? 77.5946;
+      const gmstRad = computeGmstRad(simTimeMs);
+      const surf = computeSurfaceObserverPose(latDeg, lonDeg, 0, 0);
+      const report = computeWorldHorizonSkyBodies('planet-earth', latDeg, lonDeg, simTimeMs, objects);
+      const compassDirs: Array<{ id: string; label: string; azDeg: number }> = [
+        { id: '__compass_n__', label: 'N', azDeg: 0 },
+        { id: '__compass_ne__', label: 'NE', azDeg: 45 },
+        { id: '__compass_e__', label: 'E', azDeg: 90 },
+        { id: '__compass_se__', label: 'SE', azDeg: 135 },
+        { id: '__compass_s__', label: 'S', azDeg: 180 },
+        { id: '__compass_sw__', label: 'SW', azDeg: 225 },
+        { id: '__compass_w__', label: 'W', azDeg: 270 },
+        { id: '__compass_nw__', label: 'NW', azDeg: 315 },
+      ];
+      const compassPoints = compassDirs.map((c) => {
+        const az = (c.azDeg * Math.PI) / 180;
+        const ca = Math.cos(az);
+        const sa = Math.sin(az);
+        const dx = surf.north[0] * ca + surf.east[0] * sa;
+        const dy = surf.north[1] * ca + surf.east[1] * sa;
+        const dz = surf.north[2] * ca + surf.east[2] * sa;
+        return {
+          id: c.id,
+          label: c.label,
+          scenePos: [
+            surf.eye[0] + dx * 165,
+            surf.eye[1] + dy * 165,
+            surf.eye[2] + dz * 165,
+          ] as Vec3,
+        };
+      });
+      return {
+        bodyId: 'planet-earth',
+        locationLabel: horizonTarget?.label ?? activeCity?.label ?? 'Earth',
+        gmstRad,
+        latDeg,
+        lonDeg,
+        center: [0, 0, 0] as Vec3,
+        groundCenter: [0, 0, 0] as Vec3,
+        surfaceRadius: EARTH_3D_RADIUS + 0.14,
+        atmColor: [0.22, 0.46, 0.82] as [number, number, number],
+        atmDensity: 1.0,
+        surf,
+        report,
+        compassPoints,
+      };
+    }
+
+    // Off-world "Stand Here" horizon on Mars, Moon, Titan, Europa, Pluto, Mercury, Venus, etc.
+    const hostNode = nodesById.get(targetBodyId);
+    const latDeg = horizonTarget?.latDeg ?? 18.0;
+    const lonDeg = horizonTarget?.lonDeg ?? 0.0;
+    const report = computeWorldHorizonSkyBodies(targetBodyId, latDeg, lonDeg, simTimeMs, objects);
+    const basis = report.observerBasis;
+    const up: Vec3 = basis ? [...basis.up] : [0, 0, 1];
+    const north: Vec3 = basis ? [...basis.north] : [1, 0, 0];
+    const east: Vec3 = basis ? [...basis.east] : [0, 1, 0];
+    const groundRadius = 26.0;
+    const groundCenter: Vec3 = [
+      -up[0] * groundRadius,
+      -up[1] * groundRadius,
+      -up[2] * groundRadius,
+    ];
+    const eye: Vec3 = [up[0] * 0.09, up[1] * 0.09, up[2] * 0.09];
+
+    const atmProfile =
+      targetBodyId === 'planet-mars'
+        ? { color: [0.76, 0.39, 0.25] as [number, number, number], density: 0.55 }
+        : targetBodyId === 'planet-venus'
+          ? { color: [0.86, 0.68, 0.34] as [number, number, number], density: 1.25 }
+          : targetBodyId === 'moon-titan'
+            ? { color: [0.82, 0.52, 0.20] as [number, number, number], density: 1.15 }
+            : targetBodyId === 'planet-jupiter' || targetBodyId === 'planet-saturn'
+              ? { color: [0.76, 0.64, 0.44] as [number, number, number], density: 0.9 }
+              : targetBodyId === 'planet-uranus' || targetBodyId === 'planet-neptune'
+                ? { color: [0.22, 0.52, 0.84] as [number, number, number], density: 0.9 }
+                : { color: [0.06, 0.09, 0.14] as [number, number, number], density: 0.0 };
+
     const compassDirs: Array<{ id: string; label: string; azDeg: number }> = [
       { id: '__compass_n__', label: 'N', azDeg: 0 },
       { id: '__compass_ne__', label: 'NE', azDeg: 45 },
@@ -1026,21 +1170,38 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const az = (c.azDeg * Math.PI) / 180;
       const ca = Math.cos(az);
       const sa = Math.sin(az);
-      const dx = surf.north[0] * ca + surf.east[0] * sa;
-      const dy = surf.north[1] * ca + surf.east[1] * sa;
-      const dz = surf.north[2] * ca + surf.east[2] * sa;
+      const dx = north[0] * ca + east[0] * sa;
+      const dy = north[1] * ca + east[1] * sa;
+      const dz = north[2] * ca + east[2] * sa;
       return {
         id: c.id,
         label: c.label,
-        scenePos: [
-          surf.eye[0] + dx * 165,
-          surf.eye[1] + dy * 165,
-          surf.eye[2] + dz * 165,
-        ] as Vec3,
+        scenePos: [eye[0] + dx * 165, eye[1] + dy * 165, eye[2] + dz * 165] as Vec3,
       };
     });
-    return { gmstRad, surf, report, compassPoints };
-  }, [flightMode, activeScale, activeCity?.lat, activeCity?.lon, simTimeMs]);
+
+    return {
+      bodyId: targetBodyId,
+      locationLabel: horizonTarget?.label ?? hostNode?.object.name ?? objectsById.get(targetBodyId)?.name ?? 'World Surface',
+      gmstRad: report.spinRad ?? 0,
+      latDeg,
+      lonDeg,
+      center: [0, 0, 0] as Vec3,
+      groundCenter,
+      surfaceRadius: groundRadius + 0.14,
+      atmColor: atmProfile.color,
+      atmDensity: atmProfile.density,
+      surf: {
+        eye,
+        target: [eye[0] + north[0] * 140, eye[1] + north[1] * 140, eye[2] + north[2] * 140] as Vec3,
+        up,
+        north,
+        east,
+      },
+      report,
+      compassPoints,
+    };
+  }, [flightMode, horizonTarget, activeScale, activeCity?.lat, activeCity?.lon, activeCity?.label, simTimeMs, nodesById, objects, objectsById]);
 
   // Dynamic 3D scene spheres, lines, and point clouds
   const dynamicSceneData = useMemo(() => {
@@ -1048,89 +1209,166 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
     const dynamicLines: SceneLine3d[] = [];
     const dynamicPoints: ScenePointBatch3d[] = [];
 
-    if (activeScale === 'earth_orbit') {
-      if (horizonSky) {
-        const { surf, report } = horizonSky;
-        // Horizon compass circles (0° horizon, 30° & 60° altitude rings)
-        dynamicLines.push({
-          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 0, 165),
-          color: [56, 189, 248, 130],
-        });
-        dynamicLines.push({
-          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 30, 165),
-          color: [56, 189, 248, 42],
-        });
-        dynamicLines.push({
-          points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 60, 165),
-          color: [56, 189, 248, 42],
-        });
+    if (horizonSky) {
+      const { surf, report } = horizonSky;
+      // Horizon compass circles (0° horizon, 30° & 60° altitude rings)
+      dynamicLines.push({
+        points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 0, 165),
+        color: [56, 189, 248, 130],
+      });
+      dynamicLines.push({
+        points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 30, 165),
+        color: [56, 189, 248, 42],
+      });
+      dynamicLines.push({
+        points: buildHorizonAltitudeCircle(surf.eye, surf.up, surf.north, surf.east, 60, 165),
+        color: [56, 189, 248, 42],
+      });
 
-        // Exact GMST-rotated constellation asterisms above local horizon
-        const starPoints: Array<{
-          position: Vec3;
-          sizePx: number;
-          color: [number, number, number, number];
-        }> = [];
-        for (const con of CONSTELLATION_DEFINITIONS) {
-          const dirs = con.stars.map((s) => equatorialToEcfUnit(s.raDeg, s.decDeg, simTimeMs));
-          const anyAbove = dirs.some(
-            (d) => d[0] * surf.up[0] + d[1] * surf.up[1] + d[2] * surf.up[2] > -0.15,
-          );
-          if (!anyAbove) continue;
-          const proj = dirs.map(
-            (d) =>
-              [
-                surf.eye[0] + d[0] * 195,
-                surf.eye[1] + d[1] * 195,
-                surf.eye[2] + d[2] * 195,
-              ] as Vec3,
-          );
-          for (const [idxA, idxB] of con.edges) {
-            const pA = proj[idxA];
-            const pB = proj[idxB];
-            if (pA && pB) {
-              dynamicLines.push({ points: [pA, pB], color: [125, 211, 252, 85] });
-            }
+      // Exact GMST-rotated (Earth) or J2000-anchored (off-world) constellation asterisms above local horizon
+      const starPoints: Array<{
+        position: Vec3;
+        sizePx: number;
+        color: [number, number, number, number];
+      }> = [];
+      for (const con of CONSTELLATION_DEFINITIONS) {
+        const dirs = con.stars.map((s) => {
+          if (horizonSky.bodyId === 'planet-earth') {
+            return equatorialToEcfUnit(s.raDeg, s.decDeg, simTimeMs);
           }
-          for (let i = 0; i < proj.length; i++) {
-            const pt = proj[i];
-            const mag = con.stars[i]?.mag ?? 2.5;
-            if (!pt) continue;
-            starPoints.push({
-              position: pt,
-              sizePx: Math.max(2.2, 5.2 - mag * 0.7),
-              color: [224, 242, 254, 235],
-            });
+          const cart = equatorialToCartesian(s.raDeg, s.decDeg, 1);
+          const l = Math.hypot(cart.x, cart.y, cart.z) || 1;
+          return [cart.x / l, cart.y / l, cart.z / l] as [number, number, number];
+        });
+        const anyAbove = dirs.some(
+          (d) => d[0] * surf.up[0] + d[1] * surf.up[1] + d[2] * surf.up[2] > -0.15,
+        );
+        if (!anyAbove) continue;
+        const proj = dirs.map(
+          (d) =>
+            [
+              surf.eye[0] + d[0] * 195,
+              surf.eye[1] + d[1] * 195,
+              surf.eye[2] + d[2] * 195,
+            ] as Vec3,
+        );
+        for (const [idxA, idxB] of con.edges) {
+          const pA = proj[idxA];
+          const pB = proj[idxB];
+          if (pA && pB) {
+            dynamicLines.push({ points: [pA, pB], color: [125, 211, 252, 85] });
           }
         }
-        if (starPoints.length > 0) {
-          dynamicPoints.push({ additive: true, points: starPoints });
+        for (let i = 0; i < proj.length; i++) {
+          const pt = proj[i];
+          const mag = con.stars[i]?.mag ?? 2.5;
+          if (!pt) continue;
+          starPoints.push({
+            position: pt,
+            sizePx: Math.max(2.2, 5.2 - mag * 0.7),
+            color: [224, 242, 254, 235],
+          });
         }
+      }
+      if (starPoints.length > 0) {
+        dynamicPoints.push({ additive: true, points: starPoints });
+      }
 
-        // True topocentric Sun, Moon (phased!), and bright Solar System planets on the sky dome
-        for (const b of report.bodies) {
-          if (b.altitudeDeg < -6) continue;
-          const worldObj = objectsById.get(b.id);
-          const pos: Vec3 = [
-            surf.eye[0] + b.ecfUnit[0] * 185,
-            surf.eye[1] + b.ecfUnit[1] * 185,
-            surf.eye[2] + b.ecfUnit[2] * 185,
-          ];
-          const rgb = worldObj ? hexToRgb(worldObj.colorHex) : ([248, 250, 252] as [number, number, number]);
-          const bodyRadius = b.id === 'sol' ? 4.4 : b.id === 'moon-luna' ? 4.0 : 1.75;
+      // Render the actual textured planetary surface sphere right beneath the observer on off-world sites
+      if (horizonSky.bodyId !== 'planet-earth') {
+        const hostWorldObj = objectsById.get(horizonSky.bodyId);
+        const hostRgb = hostWorldObj
+          ? hexToRgb(hostWorldObj.colorHex)
+          : ([214, 142, 98] as [number, number, number]);
+        spheres.push({
+          id: '__horizon_world_ground__',
+          position: horizonSky.groundCenter,
+          radius: 26.0,
+          color: hostRgb,
+          kind: 1,
+          highResSphere: true,
+          horizonGround: true,
+          bodyStyle: hostWorldObj ? resolveBodyStyle(hostWorldObj) : 3,
+          albedoId: horizonSky.bodyId,
+          isGasGiant:
+            horizonSky.bodyId === 'planet-jupiter' || horizonSky.bodyId === 'planet-saturn',
+          hasAtmosphere: horizonSky.atmDensity > 0.1,
+          atmosphereColor: [
+            Math.min(255, Math.round(horizonSky.atmColor[0] * 255)),
+            Math.min(255, Math.round(horizonSky.atmColor[1] * 255)),
+            Math.min(255, Math.round(horizonSky.atmColor[2] * 255)),
+          ],
+          seed: seedFromId(horizonSky.bodyId),
+          spinSpeed: 0,
+          axialTiltRad: ((PLANETARY_AXIAL_TILT_DEG[horizonSky.bodyId] ?? 0) * Math.PI) / 180,
+          spinOffsetRad: horizonSky.gmstRad,
+        });
+      } else {
+        spheres.push({
+          id: '__earth_globe__',
+          position: [0, 0, 0],
+          radius: EARTH_3D_RADIUS,
+          color: [38, 128, 224],
+          kind: 0,
+          highResSphere: true,
+          horizonGround: true,
+          isGasGiant: false,
+          hasAtmosphere: true,
+          atmosphereColor: [72, 168, 255],
+          seed: 1.0,
+          spinSpeed: 0,
+        });
+      }
+
+      // Project true-AU topocentric Sun, Moons & Planets from ANY world sky at accurate angular diameter
+      const distantPlanetPts: Array<{
+        position: Vec3;
+        sizePx: number;
+        color: [number, number, number, number];
+      }> = [];
+      for (const b of report.bodies) {
+        if (b.altitudeDeg < -6) continue;
+        const worldObj = objectsById.get(b.id);
+        const pos: Vec3 = [
+          surf.eye[0] + b.ecfUnit[0] * 185,
+          surf.eye[1] + b.ecfUnit[1] * 185,
+          surf.eye[2] + b.ecfUnit[2] * 185,
+        ];
+        const rgb = worldObj
+          ? hexToRgb(worldObj.colorHex)
+          : b.colorHex
+            ? hexToRgb(b.colorHex)
+            : ([248, 250, 252] as [number, number, number]);
+
+        if (b.isStar || b.angularDiameterDeg >= 0.12) {
+          // Resolved angular diameter (Sun ~0.53° Earth / ~0.35° Mars, Moon 0.52°, Phobos ~0.20°, Earth 1.9° from Moon, Jupiter 12°+ from Europa)
+          const angRad = (Math.max(0.18, b.angularDiameterDeg) * Math.PI) / 180;
+          const bodyRadius = Math.max(0.32, Math.min(72, 185 * Math.tan(angRad / 2)));
           spheres.push({
             id: b.id,
             position: pos,
             radius: bodyRadius,
             color: rgb,
             kind: b.isStar ? 2 : 1,
+            highResSphere: bodyRadius > 1.0,
             bodyStyle: worldObj ? resolveBodyStyle(worldObj) : b.id === 'moon-luna' ? 1 : 10,
             albedoId: b.id,
             isGasGiant: b.id === 'planet-jupiter' || b.id === 'planet-saturn',
-            hasAtmosphere: b.id !== 'moon-luna' && b.id !== 'planet-mercury' && !b.isStar,
+            hasAtmosphere: b.id !== 'moon-luna' && b.id !== 'planet-mercury' && !b.isStar && b.id !== 'moon-phobos' && b.id !== 'moon-deimos',
             atmosphereColor: rgb,
             seed: seedFromId(b.id),
             spinSpeed: 0,
+            ring:
+              b.id === 'planet-saturn' && bodyRadius >= 1.0
+                ? {
+                    innerRadius: bodyRadius * 1.24,
+                    outerRadius: bodyRadius * 2.32,
+                    tiltXRad: 0.44,
+                    tiltYRad: 0.15,
+                    color: [222, 204, 165],
+                    isAccretionDisk: false,
+                  }
+                : undefined,
             halo: b.isStar
               ? {
                   radius: bodyRadius * 4.5,
@@ -1141,42 +1379,76 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 }
               : undefined,
           });
+        } else {
+          // Distant planets (< 0.12°) render accurately as bright star-like points scaled by apparent magnitude
+          const magPx = Math.max(2.6, Math.min(8.2, 6.4 - b.magnitude * 0.65));
+          distantPlanetPts.push({
+            position: pos,
+            sizePx: magPx,
+            color: [rgb[0], rgb[1], rgb[2], 245],
+          });
         }
-      } else {
-        const earthObj = objectsById.get('planet-earth');
-        const earthInterior =
-          cutawayMode && selectedObjectId === 'planet-earth' && earthObj
-            ? getBodyInteriorProfile(earthObj)
-            : null;
-        spheres.push({
-          id: '__earth_globe__',
-          position: [0, 0, 0],
-          radius: EARTH_3D_RADIUS,
-          color: [38, 128, 224],
-          kind: 0,
-          isGasGiant: false,
-          hasAtmosphere: true,
-          atmosphereColor: [72, 168, 255],
-          seed: 1.0,
-          // Keep Earth locked in geodetic Earth-Fixed frame so satellites, ground footprints,
-          // aurora ovals, eclipse umbra, and solar terminator align to true lat/lon.
-          spinSpeed: 0,
-          cutaway: earthInterior
-            ? {
-                layers: earthInterior.layers.map((l) => ({
-                  outerRadiusFrac: l.outerRadiusFrac,
-                  color: hexToRgb(l.colorHex),
-                })),
-              }
-            : undefined,
-          halo: {
-            radius: EARTH_3D_RADIUS * 1.24,
-            color: [72, 168, 255],
-            alpha: 0.22,
-            spikes: false,
-          },
-        });
       }
+
+      // On Earth surface, show above-horizon bright LEO satellites as crisp sky pass flares instead of close huge meshes
+      if (horizonSky.bodyId === 'planet-earth') {
+        for (const node of renderedNodes) {
+          if (!node.object.tle) continue;
+          const dx = node.scenePos[0] - surf.eye[0];
+          const dy = node.scenePos[1] - surf.eye[1];
+          const dz = node.scenePos[2] - surf.eye[2];
+          const l = Math.hypot(dx, dy, dz) || 1;
+          const dotUp = (dx * surf.up[0] + dy * surf.up[1] + dz * surf.up[2]) / l;
+          if (dotUp <= 0.04) continue;
+          distantPlanetPts.push({
+            position: [surf.eye[0] + (dx / l) * 182, surf.eye[1] + (dy / l) * 182, surf.eye[2] + (dz / l) * 182],
+            sizePx: node.id === selectedObjectId || node.id === 'sat-iss' ? 5.2 : 3.2,
+            color: [103, 232, 249, 235],
+          });
+        }
+      }
+      if (distantPlanetPts.length > 0) {
+        dynamicPoints.push({ additive: true, points: distantPlanetPts });
+      }
+    }
+
+    if (!horizonSky && activeScale === 'earth_orbit') {
+      const earthObj = objectsById.get('planet-earth');
+      const earthInterior =
+        cutawayMode && selectedObjectId === 'planet-earth' && earthObj && !horizonSky
+          ? getBodyInteriorProfile(earthObj)
+          : null;
+      spheres.push({
+        id: '__earth_globe__',
+        position: [0, 0, 0],
+        radius: EARTH_3D_RADIUS,
+        color: [38, 128, 224],
+        kind: 0,
+        highResSphere: true,
+        isGasGiant: false,
+        hasAtmosphere: true,
+        atmosphereColor: [72, 168, 255],
+        seed: 1.0,
+        // Keep Earth locked in geodetic Earth-Fixed frame so satellites, ground footprints,
+        // aurora ovals, eclipse umbra, and solar terminator align to true lat/lon.
+        spinSpeed: 0,
+        cutaway: earthInterior
+          ? {
+              layers: earthInterior.layers.map((l) => ({
+                outerRadiusFrac: l.outerRadiusFrac,
+                color: hexToRgb(l.colorHex),
+              })),
+            }
+          : undefined,
+        halo: horizonSky
+          ? undefined
+          : {
+              radius: EARTH_3D_RADIUS * 1.24,
+              color: [72, 168, 255],
+              alpha: 0.22,
+              spikes: false,
+            },
+      });
 
       // Hide observer marker while standing on surface so it never encloses the camera
       if (activeCity && !horizonSky) {
@@ -1455,9 +1727,12 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       }
     }
 
-    // Add 3D Shaded Spheres for every visible object
-    for (const node of renderedNodes) {
+    // Add 3D Shaded Spheres for every visible object (disabled in Stand Here horizon mode so schematic worlds don't hover nearby)
+    for (const node of horizonSky ? [] : renderedNodes) {
       const obj = node.object;
+      if (horizonSky && horizonSky.bodyId === obj.id) {
+        continue;
+      }
       const isSel = obj.id === selectedObjectId;
       // In overview Interstellar view, skip redundant overlapping exoplanet spheres stacked on host stars
       if (activeScale === 'interstellar' && !inFocusedExoSystem && obj.category === 'exoplanet' && !isSel) {
@@ -1466,6 +1741,8 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       const rgb = hexToRgb(obj.colorHex);
       const bh = isRelativisticBlackHole(obj);
       const radius3d = get3dPlanetRadius(obj, isSel);
+      const craftModel = resolveCraftModelKind(obj);
+      const isRockyIrregular = craftModel === 'asteroid';
       const isStar = obj.category === 'star' || obj.id === 'sol';
       const isPlanetOrWorld =
         obj.category === 'planet' ||
@@ -1492,7 +1769,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
             ? 0
             : isStar
               ? 2
-              : isPlanetOrWorld
+              : isPlanetOrWorld || isRockyIrregular
                 ? 1
                 : 4;
 
@@ -1502,6 +1779,47 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         rgb,
         isPlanetOrWorld,
       );
+
+      // Physical 3D anti-solar ion + curved dust tails for comets in the Solar System
+      if (activeScale === 'solar_system' && obj.category === 'comet') {
+        const [cx, cy, cz] = node.scenePos;
+        const cDist = Math.hypot(cx, cy, cz) || 1;
+        const ax = cx / cDist;
+        const ay = cy / cDist;
+        const az = cz / cDist;
+        const tailLen = Math.max(8, Math.min(28, 340 / (cDist + 16)));
+        const tanX = -ay;
+        const tanY = ax;
+        // Narrow straight electric-blue ion plasma tail pointing directly away from Sol
+        dynamicLines.push({
+          points: [
+            node.scenePos,
+            [cx + ax * tailLen * 0.5, cy + ay * tailLen * 0.5, cz + az * tailLen * 0.5],
+            [cx + ax * tailLen * 1.15, cy + ay * tailLen * 1.15, cz + az * tailLen * 1.15],
+          ],
+          color: [96, 195, 255, 200],
+        });
+        // Broader curved warm dust tail trailing orbitally
+        const dustPts: Vec3[] = [];
+        for (let step = 0; step <= 5; step++) {
+          const f = step / 5;
+          const lag = f * f * tailLen * 0.36;
+          dustPts.push([
+            cx + ax * f * tailLen * 0.85 - tanX * lag,
+            cy + ay * f * tailLen * 0.85 - tanY * lag,
+            cz + az * f * tailLen * 0.85,
+          ]);
+        }
+        dynamicLines.push({ points: dustPts, color: [255, 232, 185, 165] });
+        dynamicPoints.push({
+          additive: true,
+          points: dustPts.map((pt, idx) => ({
+            position: pt,
+            sizePx: Math.max(2.2, 6.2 - idx * 0.8),
+            color: idx === 0 ? [186, 230, 253, 220] : [254, 240, 210, 120 - idx * 18],
+          })),
+        });
+      }
 
       const ring: SceneSphere3d['ring'] | undefined = bh
         ? {
@@ -1612,6 +1930,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         radius: radius3d,
         color: rgb,
         kind,
+        craftModel,
         bodyStyle,
         albedoId: obj.id,
         axialTiltRad,
@@ -1691,18 +2010,21 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       dynamicLines,
       dynamicPoints,
       lightOrigin: [0, 0, 0] as Vec3,
-      lightIsDirectional: activeScale === 'earth_orbit',
+      lightIsDirectional: activeScale === 'earth_orbit' || Boolean(horizonSky),
       sunDirection: horizonSky ? horizonSky.report.solarEcfUnit : defaultSunDir,
       eclipseCasters,
       skyExposure,
-      skyRotationZRad: horizonSky ? horizonSky.gmstRad : 0,
-      nearPlane: horizonSky ? 0.1 : 0.25,
+      skyRotationZRad:
+        horizonSky && horizonSky.bodyId === 'planet-earth' ? horizonSky.gmstRad : 0,
+      nearPlane: horizonSky ? 0.04 : 0.25,
       horizon: horizonSky
         ? {
             active: true,
             zenith: horizonSky.surf.up,
             solarAltitudeDeg: horizonSky.report.solarAltitudeDeg,
             solarDir: horizonSky.report.solarEcfUnit,
+            atmColor: horizonSky.atmColor,
+            atmDensity: horizonSky.atmDensity,
           }
         : undefined,
       cinematic: graphicsPreset === 'cinematic',
@@ -1795,28 +2117,48 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
   }, [shareCameraPose]);
 
   // SpaceEngine "Fly To" (G key / FLY TO button) close-up swoop
+  const lastFlyNonceRef = useRef(-1);
   useEffect(() => {
-    if (!flyToRequest) return;
+    if (!flyToRequest || flyToRequest.nonce === lastFlyNonceRef.current) return;
     const node = nodesById.get(flyToRequest.id);
     if (!node) return;
+    lastFlyNonceRef.current = flyToRequest.nonce;
     if (flightMode === 'horizon') {
       setFlightMode('orbit');
     }
     const r = get3dPlanetRadius(node.object, true);
     const hasRings =
       node.object.id === 'planet-saturn' || node.object.id === 'planet-uranus';
+    const isCraft =
+      node.object.category === 'satellite' || node.object.category === 'spacecraft';
     const closeDist =
       node.object.id === 'planet-earth' && activeScale === 'earth_orbit'
         ? EARTH_3D_RADIUS * 1.95
-        : Math.max(5.5, r * (hasRings ? 5.2 : 3.8));
+        : isCraft
+          ? Math.max(4.8, r * 3.8)
+          : Math.max(5.5, r * (hasRings ? 5.2 : 3.8));
+    const isEarthSat =
+      activeScale === 'earth_orbit' && node.object.category === 'satellite';
+    const outwardYawDeg = isEarthSat
+      ? (Math.atan2(node.scenePos[1], node.scenePos[0]) * 180) / Math.PI + 32
+      : cameraGoalRef.current.yawDeg;
     cameraGoalRef.current = {
       ...cameraGoalRef.current,
       target: [...node.scenePos],
+      yawDeg: outwardYawDeg,
       pitchDeg: 18,
       distance: closeDist,
     };
     sceneDirtyRef.current = true;
   }, [flyToRequest, nodesById, activeScale, flightMode, setFlightMode]);
+
+  useEffect(() => {
+    if (flightMode === 'horizon') {
+      horizonPoseRef.current.el = 4;
+      setHorizonViewDeg({ az: Math.round(horizonPoseRef.current.az), el: 4 });
+      sceneDirtyRef.current = true;
+    }
+  }, [flightMode, horizonTarget]);
 
   // SpaceEngine keyboard flight (WASD + Q/E free-fly + G Fly-To shortcut)
   useEffect(() => {
@@ -1984,7 +2326,23 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           let eye: Vec3;
           let lookTarget: Vec3;
           let worldUp: Vec3 = [0, 0, 1];
-          if (meta.flightMode === 'horizon') {
+          const activeH = horizonSkyRef.current;
+          if (meta.flightMode === 'horizon' && activeH) {
+            const az = (horizonPoseRef.current.az * Math.PI) / 180;
+            const el = (Math.max(-42, Math.min(85, horizonPoseRef.current.el)) * Math.PI) / 180;
+            const cosEl = Math.cos(el);
+            const sinEl = Math.sin(el);
+            const cAz = Math.cos(az);
+            const sAz = Math.sin(az);
+            const look: Vec3 = [
+              cosEl * (activeH.surf.north[0] * cAz + activeH.surf.east[0] * sAz) + activeH.surf.up[0] * sinEl,
+              cosEl * (activeH.surf.north[1] * cAz + activeH.surf.east[1] * sAz) + activeH.surf.up[1] * sinEl,
+              cosEl * (activeH.surf.north[2] * cAz + activeH.surf.east[2] * sAz) + activeH.surf.up[2] * sinEl,
+            ];
+            eye = activeH.surf.eye;
+            lookTarget = [eye[0] + look[0] * 140, eye[1] + look[1] * 140, eye[2] + look[2] * 140];
+            worldUp = activeH.surf.up;
+          } else if (meta.flightMode === 'horizon') {
             const surf = computeSurfaceObserverPose(
               meta.activeCity?.lat ?? 12.9716,
               meta.activeCity?.lon ?? 77.5946,
@@ -2102,9 +2460,13 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                   const rx = Math.round(p.x);
                   const ry = Math.round(p.y);
                   const selected = b.id === meta.selectedObjectId;
+                  const angText =
+                    b.angularDiameterDeg >= 0.12
+                      ? ` (${b.angularDiameterDeg >= 1 ? `${b.angularDiameterDeg.toFixed(1)}°` : `${(b.angularDiameterDeg * 60).toFixed(0)}'`})`
+                      : '';
                   nextLabels.push({
                     id: b.id,
-                    label: `${b.name} ${Math.round(b.altitudeDeg)}°`,
+                    label: `${b.name} ${Math.round(b.altitudeDeg)}°${angText}`,
                     x: rx,
                     y: ry,
                     selected,
@@ -2113,29 +2475,36 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                   sig += `${b.id}:${rx}:${ry}:${selected ? 1 : 0};`;
                 }
               }
-              for (const n of prioritized) {
-                const p = projectWorldToScreen(n.scenePos, viewProj, w, h);
-                if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
-                  continue;
+              if (!activeHorizon) {
+                for (const n of prioritized) {
+                  const p = projectWorldToScreen(n.scenePos, viewProj, w, h);
+                  if (!p.visible || p.x < minX || p.x > maxX || p.y < minY || p.y > maxY) {
+                    continue;
+                  }
+                  const rx = Math.round(p.x);
+                  const selected = n.id === meta.selectedObjectId;
+                  const isCraftLabel =
+                    n.object.category === 'spacecraft' || n.object.category === 'satellite';
+                  const ry =
+                    selected || isCraftLabel
+                      ? Math.min(maxY, Math.round(p.y) + 26)
+                      : Math.round(p.y);
+                  const overlaps =
+                    !selected &&
+                    nextLabels.some(
+                      (prev) => Math.abs(rx - prev.x) < 58 && Math.abs(ry - prev.y) < 16,
+                    );
+                  if (overlaps) continue;
+                  nextLabels.push({
+                    id: n.id,
+                    label: n.object.name.replace(/\s*\(.*?\)\s*/g, ''),
+                    x: rx,
+                    y: ry,
+                    selected,
+                    category: n.object.category,
+                  });
+                  sig += `${n.id}:${rx}:${ry}:${selected ? 1 : 0};`;
                 }
-                const rx = Math.round(p.x);
-                const ry = Math.round(p.y);
-                const selected = n.id === meta.selectedObjectId;
-                const overlaps =
-                  !selected &&
-                  nextLabels.some(
-                    (prev) => Math.abs(rx - prev.x) < 58 && Math.abs(ry - prev.y) < 16,
-                  );
-                if (overlaps) continue;
-                nextLabels.push({
-                  id: n.id,
-                  label: n.object.name.replace(/\s*\(.*?\)\s*/g, ''),
-                  x: rx,
-                  y: ry,
-                  selected,
-                  category: n.object.category,
-                });
-                sig += `${n.id}:${rx}:${ry}:${selected ? 1 : 0};`;
               }
               if (sig !== lastLabelSigRef.current) {
                 lastLabelSigRef.current = sig;
@@ -2173,7 +2542,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
 
     let cancelled = false;
     const gibsDate = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-    const gibsUrl = `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=VIIRS_SNPP_CorrectedReflectance_TrueColor&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=2048&HEIGHT=1024&TIME=${gibsDate}`;
+    const gibsUrl = `https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.3.0&LAYERS=VIIRS_SNPP_CorrectedReflectance_TrueColor&STYLES=&FORMAT=image/jpeg&CRS=EPSG:4326&BBOX=-90,-180,90,180&WIDTH=1024&HEIGHT=512&TIME=${gibsDate}`;
 
     const img = new Image();
     img.crossOrigin = 'anonymous';
@@ -2181,14 +2550,106 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
       if (!cancelled) rendererRef.current?.setGibsEarthImage(img);
     };
     img.onerror = () => {
-      if (!cancelled) setEarthTextureMode('vector');
+      if (!cancelled) rendererRef.current?.setGibsEarthImage(null);
     };
-    img.src = gibsUrl;
+    img.src = `/api/v1/proxy/image?url=${encodeURIComponent(gibsUrl)}`;
 
     return () => {
       cancelled = true;
     };
   }, [earthTextureMode]);
+
+  // Stream real NASA/USGS planetary textures & Hubble/JWST/DSS2 sky photos into WebGL2
+  const loadedRealTexRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    const renderer = rendererRef.current;
+    if (!renderer || typeof window === 'undefined') return;
+
+    let cancelled = false;
+    const realMapBodies = new Set([
+      'planet-earth',
+      'planet-mars',
+      'moon-luna',
+      'planet-mercury',
+      'planet-venus',
+      'planet-jupiter',
+      'planet-saturn',
+      'planet-uranus',
+      'planet-neptune',
+      'dwarf-pluto',
+      'dwarf-ceres',
+      'moon-io',
+      'moon-europa',
+      'moon-ganymede',
+      'moon-callisto',
+      'moon-titan',
+      'moon-enceladus',
+    ]);
+
+    const priorityIds: string[] = [];
+    const addPriority = (id: string) => {
+      if (realMapBodies.has(id) && !loadedRealTexRef.current.has(`body:${id}`) && !priorityIds.includes(id)) {
+        priorityIds.push(id);
+      }
+    };
+    if (horizonTarget?.bodyId) addPriority(horizonTarget.bodyId);
+    if (selectedObjectId) addPriority(selectedObjectId);
+    if (activeScale === 'earth_orbit') {
+      addPriority('planet-earth');
+    } else if (activeScale === 'solar_system') {
+      for (const b of ['planet-earth', 'planet-mars', 'planet-jupiter', 'planet-saturn']) {
+        addPriority(b);
+      }
+    }
+
+    // Stream at most 3 surface textures per transition so HTTP/1.1 sockets stay responsive for API calls
+    const batch = priorityIds.slice(0, 3);
+    for (const id of batch) {
+      loadedRealTexRef.current.add(`body:${id}`);
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (!cancelled) {
+          rendererRef.current?.setBodyTexture(id, img);
+          setLoadedRealBodySet((prev) => (prev.includes(id) ? prev : [...prev, id]));
+          sceneDirtyRef.current = true;
+        }
+      };
+      img.src = `/api/v1/textures/body/${encodeURIComponent(id)}`;
+    }
+
+    // Load real NASA/HST/DSS2 astrophotography on-demand for selected deep-sky / galaxy / star
+    if (
+      (activeScale === 'interstellar' || activeScale === 'extragalactic') &&
+      selectedObjectId &&
+      !loadedRealTexRef.current.has(`photo:${selectedObjectId}`)
+    ) {
+      const selObj = objectsById.get(selectedObjectId);
+      if (
+        selObj &&
+        (selObj.category === 'deep_sky' || selObj.category === 'galaxy') &&
+        (selObj.imageUrl || (selObj.raDeg !== undefined && selObj.decDeg !== undefined))
+      ) {
+        loadedRealTexRef.current.add(`photo:${selObj.id}`);
+        const photoUrl =
+          selObj.imageUrl ??
+          `https://alasky.cds.unistra.fr/hips-image-services/hips2fits?hips=CDS%2FP%2FDSS2%2Fcolor&ra=${(selObj.raDeg ?? 0).toFixed(5)}&dec=${(selObj.decDeg ?? 0).toFixed(5)}&fov=0.4&width=512&height=512&format=jpg`;
+        const img = new Image();
+        img.crossOrigin = 'anonymous';
+        img.onload = () => {
+          if (!cancelled) {
+            rendererRef.current?.setPhotoTexture(selObj.id, img);
+            sceneDirtyRef.current = true;
+          }
+        };
+        img.src = `/api/v1/proxy/image?url=${encodeURIComponent(photoUrl)}`;
+      }
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeScale, horizonTarget?.bodyId, selectedObjectId, objectsById]);
 
   const pickNodeAtPoint = (clientX: number, clientY: number): RenderedNode | null => {
     const host = containerRef.current;
@@ -2241,7 +2702,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
 
       if (flightMode === 'horizon') {
         const nextAz = (horizonPoseRef.current.az - dx * 0.25 + 360) % 360;
-        const nextEl = Math.max(-10, Math.min(85, horizonPoseRef.current.el + dy * 0.22));
+        const nextEl = Math.max(-42, Math.min(85, horizonPoseRef.current.el + dy * 0.22));
         horizonPoseRef.current = { az: nextAz, el: nextEl };
         setHorizonViewDeg({ az: Math.round(nextAz), el: Math.round(nextEl) });
         sceneDirtyRef.current = true;
@@ -2426,7 +2887,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 onClick={() => setActiveScale('interstellar')}
                 className="border border-sky-500/50 bg-sky-500/15 px-1.5 py-0.5 text-sky-200 hover:bg-sky-500/25"
               >
-                ZOOM INTO MILKY WAY &rarr;
+                FLY INTO THE SYSTEM (MILKY WAY) &rarr;
               </button>
             )}
 
@@ -2437,7 +2898,7 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 onClick={() => setActiveScale('solar_system')}
                 className="border border-amber-500/50 bg-amber-500/15 px-1.5 py-0.5 text-amber-200 hover:bg-amber-500/25"
               >
-                ZOOM INTO SOL SYSTEM &rarr;
+                FLY INTO THE SYSTEM (SOL) &rarr;
               </button>
             )}
 
@@ -2448,9 +2909,31 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
                 onClick={() => enterSolarSystem(diveCandidateHostId)}
                 className="border border-emerald-500/50 bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/25"
               >
-                ZOOM INTO 3D SYSTEM →
+                FLY INTO THE SYSTEM →
               </button>
             )}
+
+            {!inFocusedExoSystem &&
+              !diveCandidateHostId &&
+              activeScale === 'solar_system' &&
+              selectedObj &&
+              (selectedObj.category === 'moon' ||
+                mergedObjects.some(
+                  (m) => m.category === 'moon' && m.parentId === selectedObj.id,
+                )) && (
+                <button
+                  type="button"
+                  data-testid="enter-planet-system-btn"
+                  onClick={() => {
+                    const sysId = selectedObj.parentId ?? selectedObj.id;
+                    requestFocusZoom(sysId, 3.2);
+                    requestFlyTo(sysId);
+                  }}
+                  className="border border-emerald-500/50 bg-emerald-500/15 px-1.5 py-0.5 text-emerald-300 hover:bg-emerald-500/25"
+                >
+                  FLY INTO THE SYSTEM →
+                </button>
+              )}
 
             <div className="ml-1 flex items-center gap-0.5 border-l border-slate-800 pl-1.5">
               <button
@@ -2564,6 +3047,43 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
 
             <button
               type="button"
+              data-testid="stand-here-btn"
+              onClick={() => {
+                if (flightMode === 'horizon') {
+                  setFlightMode('orbit');
+                  return;
+                }
+                const targetObj = selectedObj;
+                if (
+                  activeScale !== 'earth_orbit' &&
+                  targetObj &&
+                  targetObj.id !== 'planet-earth' &&
+                  (targetObj.category === 'planet' ||
+                    targetObj.category === 'moon' ||
+                    targetObj.category === 'dwarf_planet')
+                ) {
+                  const firstLm = (PLANETARY_SURFACE_LANDMARKS[targetObj.id] ?? [])[0];
+                  standHere({
+                    bodyId: targetObj.id,
+                    label: firstLm ? `${targetObj.name} · ${firstLm.name}` : targetObj.name,
+                    latDeg: firstLm?.latDeg ?? 18.0,
+                    lonDeg: firstLm?.lonDeg ?? 0.0,
+                  });
+                } else {
+                  standHere(null);
+                }
+              }}
+              className={`border px-1.5 py-0.5 transition ${
+                flightMode === 'horizon'
+                  ? 'border-sky-400/70 bg-sky-500/25 text-sky-100'
+                  : 'border-sky-500/40 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20'
+              }`}
+            >
+              STAND HERE
+            </button>
+
+            <button
+              type="button"
               data-testid="share-view-btn"
               onClick={() => {
                 const pose = {
@@ -2590,10 +3110,51 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
         );
       })()}
 
+      {inFocusedExoSystem && focusedHostObj && (
+        <div
+          data-testid="system-worlds-strip"
+          className="telemetry-panel pointer-events-auto absolute top-20 left-3 z-20 flex max-w-[calc(100%-1.5rem)] items-center gap-2 overflow-x-auto border-emerald-500/35 px-2.5 py-1.5 font-mono text-[9px]"
+        >
+          <span className="shrink-0 font-semibold text-emerald-300 uppercase">
+            {focusedHostObj.name} Worlds:
+          </span>
+          {[focusedHostObj, ...focusedSystemPlanets].map((wObj) => {
+            const isSel = wObj.id === selectedObjectId;
+            return (
+              <button
+                key={wObj.id}
+                type="button"
+                onClick={() => requestFlyTo(wObj.id)}
+                className={`flex shrink-0 items-center gap-1.5 border px-1.5 py-0.5 transition ${
+                  isSel
+                    ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                    : 'border-slate-800 bg-black/75 text-slate-300 hover:border-slate-600 hover:text-white'
+                }`}
+              >
+                {wObj.imageUrl && (
+                  <img
+                    src={wObj.imageUrl}
+                    alt={wObj.name}
+                    referrerPolicy="no-referrer"
+                    className="h-4 w-4 rounded-full object-cover"
+                  />
+                )}
+                <span>{wObj.name.replace(/^.*\s(?=[a-z]$)/i, '')}</span>
+                {typeof wObj.metrics.orbitalPeriodDays === 'number' && (
+                  <span className="text-[8px] text-slate-400">
+                    {wObj.metrics.orbitalPeriodDays.toFixed(1)}d
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       {(flightMode === 'freefly' || flightMode === 'horizon') && (
         <div
           data-testid="flight-mode-hud"
-          className="telemetry-panel pointer-events-auto absolute bottom-12 left-3 z-20 flex items-center gap-3 border-cyan-500/40 px-2.5 py-1 font-mono text-[10px] text-cyan-100"
+          className="telemetry-panel pointer-events-auto absolute bottom-12 left-3 z-20 flex max-w-[calc(100%-1.5rem)] flex-wrap items-center gap-2.5 border-cyan-500/40 px-2.5 py-1.5 font-mono text-[10px] text-cyan-100"
         >
           {flightMode === 'freefly' ? (
             <>
@@ -2603,62 +3164,241 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
               </span>
             </>
           ) : (
-            <>
-              <span className="font-semibold text-sky-300">
-                SURFACE HORIZON ({activeCity?.label ?? 'Earth'})
-              </span>
-              <span className="text-slate-300 tabular-nums">
-                AZ {horizonViewDeg.az}° · EL {horizonViewDeg.el}° · SUN{' '}
-                {horizonSky ? `${horizonSky.report.solarAltitudeDeg.toFixed(1)}°` : '—'} · DRAG TO PAN SKY
-              </span>
-              <span className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => {
-                    clockStore.setTimeMs(clockStore.getSnapshot().timeMs + 12 * 3600_000);
-                    sceneDirtyRef.current = true;
-                  }}
-                  className="border border-amber-500/40 bg-black/70 px-1.5 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/20"
-                  title="Jump 12 hours to toggle Day / Night sky"
-                >
-                  {horizonSky && horizonSky.report.solarAltitudeDeg <= -6 ? 'DAY' : 'NIGHT'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    clockStore.resetToLive();
-                    sceneDirtyRef.current = true;
-                  }}
-                  className="border border-slate-600/60 bg-black/70 px-1 py-0.5 text-[9px] text-slate-300 hover:text-white"
-                  title="Reset time to live clock"
-                >
-                  NOW
-                </button>
-              </span>
-              <span className="flex items-center gap-1">
-                {(
-                  [
-                    ['N', 0],
-                    ['E', 90],
-                    ['S', 180],
-                    ['W', 270],
-                  ] as const
-                ).map(([dir, azDeg]) => (
+            (() => {
+              const bodyId = horizonSky?.bodyId ?? 'planet-earth';
+              const bodyLandmarks = PLANETARY_SURFACE_LANDMARKS[bodyId] ?? [];
+              const env = PLANETARY_SURFACE_ENVIRONMENTS[bodyId];
+              const rotHours = Math.abs(getWorldRotationHours(bodyId));
+              const hasRealTexture = loadedRealBodySet.includes(bodyId);
+
+              const jumpToSolarPhase = (phase: 'dawn' | 'noon' | 'sunset' | 'midnight') => {
+                const baseMs = clockStore.getSnapshot().timeMs;
+                const stepMs = (rotHours / 24) * 3_600_000;
+                const evalAlt = (tMs: number): number => {
+                  if (!horizonSky) return 0;
+                  return computeWorldHorizonSkyBodies(
+                    bodyId,
+                    horizonSky.latDeg,
+                    horizonSky.lonDeg,
+                    tMs,
+                    objects,
+                  ).solarAltitudeDeg;
+                };
+
+                let bestMs = baseMs;
+                let bestScore = phase === 'noon' ? -999 : 999;
+                for (let k = 0; k < 24; k++) {
+                  const candMs = baseMs + k * stepMs;
+                  const alt = evalAlt(candMs);
+                  const nextAlt = evalAlt(candMs + stepMs * 0.25);
+                  if (phase === 'noon') {
+                    if (alt > bestScore) {
+                      bestScore = alt;
+                      bestMs = candMs;
+                    }
+                  } else if (phase === 'midnight') {
+                    if (alt < bestScore) {
+                      bestScore = alt;
+                      bestMs = candMs;
+                    }
+                  } else if (phase === 'dawn') {
+                    const score = Math.abs(alt - 5) + (nextAlt > alt ? 0 : 90);
+                    if (score < bestScore) {
+                      bestScore = score;
+                      bestMs = candMs;
+                    }
+                  } else {
+                    const score = Math.abs(alt - 4) + (nextAlt < alt ? 0 : 90);
+                    if (score < bestScore) {
+                      bestScore = score;
+                      bestMs = candMs;
+                    }
+                  }
+                }
+                clockStore.setTimeMs(Math.round(bestMs));
+                sceneDirtyRef.current = true;
+              };
+
+              return (
+                <>
+                  <span className="font-semibold text-sky-300">
+                    SURFACE HORIZON ({horizonSky?.locationLabel ?? activeCity?.label ?? 'Earth'})
+                  </span>
+
+                  {(bodyLandmarks.length > 0 || bodyId === 'planet-earth') && (
+                    <select
+                      aria-label="Select explored landing site"
+                      data-testid="horizon-site-select"
+                      value={horizonSky?.locationLabel ?? ''}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (bodyId === 'planet-earth') {
+                          const cityMatch = cities.find((c) => c.label === val);
+                          if (cityMatch) {
+                            standHere({
+                              bodyId: 'planet-earth',
+                              label: cityMatch.label,
+                              latDeg: cityMatch.lat,
+                              lonDeg: cityMatch.lon,
+                            });
+                            return;
+                          }
+                        }
+                        const site = bodyLandmarks.find(
+                          (l) => `${objectsById.get(bodyId)?.name ?? bodyId} · ${l.name}` === val || l.name === val,
+                        );
+                        if (site) {
+                          const worldName = objectsById.get(bodyId)?.name ?? 'World';
+                          standHere({
+                            bodyId,
+                            label: bodyId === 'planet-earth' ? site.name : `${worldName} · ${site.name}`,
+                            latDeg: site.latDeg,
+                            lonDeg: site.lonDeg,
+                          });
+                        }
+                      }}
+                      className="max-w-[185px] border border-sky-500/40 bg-black/80 px-1.5 py-0.5 text-[9px] text-sky-100 outline-none"
+                    >
+                      {bodyId === 'planet-earth' &&
+                        cities.map((c) => (
+                          <option key={c.id} value={c.label}>
+                            {c.label} ({c.lat.toFixed(1)}°, {c.lon.toFixed(1)}°)
+                          </option>
+                        ))}
+                      {bodyLandmarks.map((lm) => {
+                        const worldName = objectsById.get(bodyId)?.name ?? 'World';
+                        const val = bodyId === 'planet-earth' ? lm.name : `${worldName} · ${lm.name}`;
+                        return (
+                          <option key={lm.name} value={val}>
+                            {lm.name} ({lm.latDeg.toFixed(1)}°, {lm.lonDeg.toFixed(1)}°)
+                          </option>
+                        );
+                      })}
+                    </select>
+                  )}
+
+                  <span className="text-slate-300 tabular-nums">
+                    AZ {horizonViewDeg.az}° · EL {horizonViewDeg.el}° · SUN{' '}
+                    {horizonSky ? `${horizonSky.report.solarAltitudeDeg.toFixed(1)}°` : '—'}
+                    {horizonSky
+                      ? ` · [${horizonSky.latDeg.toFixed(1)}°, ${horizonSky.lonDeg.toFixed(1)}°]`
+                      : ''}
+                  </span>
+
+                  {env && (
+                    <span className="border border-slate-800 bg-black/70 px-1.5 py-0.5 text-[9px] text-slate-300">
+                      {env.gravityMs2} m/s² ({env.gravityEarthG}g) · {env.surfacePressure} · {env.avgTempK}
+                      {hasRealTexture ? ' · NASA IMG' : ''}
+                    </span>
+                  )}
                   <button
-                    key={dir}
                     type="button"
-                    onClick={() => {
-                      horizonPoseRef.current.az = azDeg;
-                      setHorizonViewDeg((p) => ({ ...p, az: azDeg }));
-                      sceneDirtyRef.current = true;
-                    }}
-                    className="border border-sky-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-sky-200 hover:bg-sky-500/20"
+                    data-testid="toggle-horizon-details-btn"
+                    onClick={() => setHorizonDetailsOpen((v) => !v)}
+                    className="border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.5 text-[9px] text-cyan-200 hover:bg-cyan-500/20"
                   >
-                    {dir}
+                    {horizonDetailsOpen ? 'HIDE SKY DATA' : 'SKY & WORLD DATA'}
                   </button>
-                ))}
-              </span>
-            </>
+
+                  <span className="flex items-center gap-1" data-testid="horizon-time-controls">
+                    {(
+                      [
+                        ['DAWN', 'dawn'],
+                        ['NOON', 'noon'],
+                        ['SUNSET', 'sunset'],
+                        ['MIDNIGHT', 'midnight'],
+                      ] as const
+                    ).map(([label, ph]) => (
+                      <button
+                        key={ph}
+                        type="button"
+                        onClick={() => jumpToSolarPhase(ph)}
+                        className="border border-amber-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/20"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clockStore.setTimeMs(clockStore.getSnapshot().timeMs + 12 * 3600_000);
+                        sceneDirtyRef.current = true;
+                      }}
+                      className="border border-amber-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-amber-200 hover:bg-amber-500/20"
+                    >
+                      {horizonSky && horizonSky.report.solarAltitudeDeg <= -6 ? 'DAY' : 'NIGHT'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clockStore.setTimeMs(clockStore.getSnapshot().timeMs + Math.round((rotHours / 8) * 3_600_000));
+                        sceneDirtyRef.current = true;
+                      }}
+                      className="border border-slate-700 bg-black/70 px-1 py-0.5 text-[9px] text-slate-300 hover:text-white"
+                      title="Advance 3 local hours on this world"
+                    >
+                      +3H
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        clockStore.resetToLive();
+                        sceneDirtyRef.current = true;
+                      }}
+                      className="border border-slate-600/60 bg-black/70 px-1 py-0.5 text-[9px] text-slate-300 hover:text-white"
+                      title="Reset time to live clock"
+                    >
+                      NOW
+                    </button>
+                  </span>
+                  <span className="flex items-center gap-1">
+                    {(
+                      [
+                        ['GROUND', -14],
+                        ['HORIZON', 4],
+                        ['SKY', 28],
+                      ] as const
+                    ).map(([lbl, elDeg]) => (
+                      <button
+                        key={lbl}
+                        type="button"
+                        onClick={() => {
+                          horizonPoseRef.current.el = elDeg;
+                          setHorizonViewDeg((p) => ({ ...p, el: elDeg }));
+                          sceneDirtyRef.current = true;
+                        }}
+                        className="border border-emerald-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-emerald-200 hover:bg-emerald-500/20"
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </span>
+                  <span className="flex items-center gap-1">
+                    {(
+                      [
+                        ['N', 0],
+                        ['E', 90],
+                        ['S', 180],
+                        ['W', 270],
+                      ] as const
+                    ).map(([dir, azDeg]) => (
+                      <button
+                        key={dir}
+                        type="button"
+                        onClick={() => {
+                          horizonPoseRef.current.az = azDeg;
+                          setHorizonViewDeg((p) => ({ ...p, az: azDeg }));
+                          sceneDirtyRef.current = true;
+                        }}
+                        className="border border-sky-500/40 bg-black/70 px-1 py-0.5 text-[9px] text-sky-200 hover:bg-sky-500/20"
+                      >
+                        {dir}
+                      </button>
+                    ))}
+                  </span>
+                </>
+              );
+            })()
           )}
           <button
             type="button"
@@ -2667,6 +3407,107 @@ export const SpaceViewport: React.FC<SpaceViewportProps> = ({
           >
             EXIT
           </button>
+
+          {flightMode === 'horizon' && horizonSky && horizonDetailsOpen && (() => {
+            const hBodyId = horizonSky.bodyId;
+            const hObj = objectsById.get(hBodyId);
+            const hEnv = PLANETARY_SURFACE_ENVIRONMENTS[hBodyId];
+            const hSites = PLANETARY_SURFACE_LANDMARKS[hBodyId] ?? [];
+            const hSite = hSites.find(
+              (l) =>
+                horizonSky.locationLabel === l.name ||
+                horizonSky.locationLabel === `${hObj?.name ?? ''} · ${l.name}`,
+            );
+            const thumbUrl = hEnv?.realSurfaceImageUrl ?? hObj?.imageUrl;
+            const fmtDist = (km: number, au: number) =>
+              km < 1_000_000 ? `${km.toLocaleString()} km` : au < 0.05 ? `${(km / 1e6).toFixed(2)}M km` : `${au.toFixed(3)} AU`;
+            const fmtAng = (deg: number) =>
+              deg >= 1 ? `${deg.toFixed(2)}°` : deg >= 0.05 ? `${(deg * 60).toFixed(1)}'` : `${(deg * 3600).toFixed(1)}"`;
+
+            return (
+              <div
+                data-testid="horizon-details-panel"
+                className="mt-1 grid w-full grid-cols-1 gap-1.5 border-t border-slate-800/90 pt-1.5 text-[8.5px] md:grid-cols-12"
+              >
+                <div className="flex gap-2 md:col-span-5">
+                  {thumbUrl && (
+                    <img
+                      src={thumbUrl}
+                      alt={hObj?.name ?? hBodyId}
+                      referrerPolicy="no-referrer"
+                      onError={(e) => {
+                        const imgEl = e.currentTarget;
+                        if (!imgEl.dataset.proxied && thumbUrl.startsWith('https://')) {
+                          imgEl.dataset.proxied = '1';
+                          imgEl.src = `/api/v1/proxy/image?url=${encodeURIComponent(thumbUrl)}`;
+                        } else {
+                          imgEl.style.display = 'none';
+                        }
+                      }}
+                      className="h-14 w-16 shrink-0 border border-slate-700 bg-black object-cover"
+                    />
+                  )}
+                  <div className="min-w-0 space-y-0.5 text-slate-300">
+                    <div className="truncate font-semibold text-cyan-200 uppercase">
+                      {hObj?.name ?? hBodyId} // {hSite ? `${hSite.name} (${hSite.agency}, ${hSite.year})` : horizonSky.locationLabel}
+                    </div>
+                    {hSite && <div className="truncate text-amber-200/90">{hSite.notes}</div>}
+                    {hEnv && (
+                      <div className="grid grid-cols-3 gap-x-1.5 text-[8px] text-slate-400">
+                        <span>R: <strong className="text-slate-200">{hEnv.radiusKm.toLocaleString()}km</strong></span>
+                        <span>G: <strong className="text-slate-200">{hEnv.gravityMs2} m/s²</strong></span>
+                        <span>DAY: <strong className="text-slate-200">{Math.abs(hEnv.rotationPeriodHours).toFixed(1)}h</strong></span>
+                        <span>P: <strong className="text-slate-200">{hEnv.surfacePressure}</strong></span>
+                        <span>FLUX: <strong className="text-amber-200">{horizonSky.report.solarConstantWm2} W/m²</strong></span>
+                        <span>TILT: <strong className="text-slate-200">{hEnv.axialTiltDeg.toFixed(1)}°</strong></span>
+                        <span className="col-span-3 truncate">ATMOS: <strong className="text-slate-200">{hEnv.atmosphereComposition}</strong> · {hEnv.skyNote}</span>
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                <div className="max-h-16 overflow-y-auto border border-slate-800/80 bg-black/60 md:col-span-7" data-testid="horizon-ephemeris-list">
+                  <div className="sticky top-0 grid grid-cols-12 border-b border-slate-800 bg-slate-950/95 px-1.5 py-0.5 text-[7.5px] font-semibold text-slate-400 uppercase">
+                    <span className="col-span-3">SKY OBJECT</span>
+                    <span className="col-span-3 text-right">ALT / AZ</span>
+                    <span className="col-span-3 text-right">DISTANCE</span>
+                    <span className="col-span-1 text-right">SIZE</span>
+                    <span className="col-span-2 text-right">MAG / ILL</span>
+                  </div>
+                  {horizonSky.report.bodies.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      onClick={() => {
+                        const targetEl = Math.max(-25, Math.min(82, Math.round(b.altitudeDeg)));
+                        horizonPoseRef.current.az = Math.round(b.azimuthDeg);
+                        horizonPoseRef.current.el = targetEl;
+                        setHorizonViewDeg({ az: Math.round(b.azimuthDeg), el: targetEl });
+                        sceneDirtyRef.current = true;
+                      }}
+                      className={`grid w-full grid-cols-12 px-1.5 py-0.5 text-left tabular-nums transition hover:bg-sky-500/15 ${
+                        b.altitudeDeg >= 0 ? 'text-slate-200' : 'text-slate-500'
+                      }`}
+                    >
+                      <span className="col-span-3 truncate font-semibold text-sky-200">{b.name}</span>
+                      <span className="col-span-3 text-right">
+                        {b.altitudeDeg.toFixed(0)}° / {b.azimuthDeg.toFixed(0)}°
+                      </span>
+                      <span className="col-span-3 text-right text-cyan-200">
+                        {fmtDist(b.distanceKm, b.distanceAu)}
+                      </span>
+                      <span className="col-span-1 text-right text-amber-200">
+                        {fmtAng(b.angularDiameterDeg)}
+                      </span>
+                      <span className="col-span-2 text-right">
+                        {b.magnitude.toFixed(1)} · {b.illuminationPct.toFixed(0)}%
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
         </div>
       )}
 

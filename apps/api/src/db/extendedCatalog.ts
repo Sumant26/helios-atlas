@@ -1,4 +1,9 @@
-import { J2000_JD, equatorialToCartesian, type SpaceObject } from '@helios/astro-core';
+import {
+  J2000_JD,
+  equatorialToCartesian,
+  resolveVerifiedFallbackImage,
+  type SpaceObject,
+} from '@helios/astro-core';
 
 const NOW_ISO = '2026-12-11T00:00:00.000Z';
 
@@ -14,7 +19,7 @@ function posMpc(raDeg: number, decDeg: number, distanceMpc: number) {
  * Extended deep-sky & extragalactic encyclopedia seeded into SQLite on the API side
  * so we keep the frontend `@helios/astro-core` bundle lean while serving a rich catalog.
  */
-export const EXTENDED_COSMIC_CATALOG: SpaceObject[] = [
+const RAW_EXTENDED_COSMIC_CATALOG: SpaceObject[] = [
   // ========================
   // DEEP SKY: NEBULAE, CLUSTERS, BLACK HOLES & PULSARS (INTERSTELLAR)
   // ========================
@@ -2827,3 +2832,7 @@ export const EXTENDED_COSMIC_CATALOG: SpaceObject[] = [
     updatedAtIso: NOW_ISO,
   },
 ];
+
+export const EXTENDED_COSMIC_CATALOG: SpaceObject[] = RAW_EXTENDED_COSMIC_CATALOG.map((obj) =>
+  obj.imageUrl ? obj : { ...obj, imageUrl: resolveVerifiedFallbackImage(obj) },
+);
